@@ -4,6 +4,8 @@
 //  小窗内容由 AVPictureInPictureVideoCallViewController 提供，系统把窗口浮到
 //  其他 App 上方；视频通话类 PiP 由系统保活，不需要音频会话托底。
 //
+//  会话（PromptSession）由本管理器强引用，小窗存活期间不随任何页面销毁。
+//
 
 import Foundation
 import UIKit
@@ -12,6 +14,7 @@ import AVKit
 import SwiftUI
 import Combine
 
+@MainActor
 final class PiPManager: NSObject, ObservableObject {
 
     static let shared = PiPManager()
@@ -21,23 +24,30 @@ final class PiPManager: NSObject, ObservableObject {
     @Published var message: String?
     @Published private(set) var supported = AVPictureInPictureController.isPictureInPictureSupported()
 
-    /// 小窗真正起来后的回调（PromptView 借此退出全屏、回到列表，小窗留下）
+    /// 小窗真正起来后的回调（留给页面做后续刷新）
     var onDidStart: (() -> Void)?
 
     private var controller: AVPictureInPictureController?
     private var contentVC: AVPictureInPictureVideoCallViewController?
     private var hostView: UIView?
     private var hosting: UIHostingController<AnyView>?
+    private var session: PromptSession?
 
     private override init() {}
 
     // MARK: - 开启
 
-    /// 把提词视图挂进小窗并启动画中画。
-    /// - Parameters:
-    ///   - content: 小窗内显示的 SwiftUI 内容（复用全屏同一个 viewModel，滚动自动同步）
-    ///   - size: 小窗偏好尺寸（按浮窗比例）
-    func start<Content: View>(content: Content, size: CGSize) {
+    /// 按浮窗比例换算小窗偏好尺寸
+    static func pipSize(for ratio: FloatRatio) -> CGSize {
+        switch ratio {
+        case .r16_9: return CGSize(width: 640, height: 360)
+        case .r9_16: return CGSize(width: 360, height: 640)
+        case .r1_1: return CGSize(width: 480, height: 480)
+        }
+    }
+
+    /// 直接起画中画：构造会话并把提词视图挂进小窗，不经过任何全屏页面。
+    func start(script: Script, settings: AppSettings, fontSize: CGFloat, speech: SpeechManager, size: CGSize) {
         guard supported else {
             message = "这台设备或系统版本不支持画中画"; return
         }
@@ -46,8 +56,11 @@ final class PiPManager: NSObject, ObservableObject {
             message = "找不到 App 窗口，请退回首页再点一次"; return
         }
 
-        starting = true
-        message = "正在开启画中画…"
+        // 清掉上一轮残留
+        finish()
+
+        let session = PromptSession(script: script, settings: settings, fontSize: fontSize, speech: speech)
+        self.session = session
 
         // 承载视图必须真实挂在窗口层级：不能 hidden、不能零尺寸，
         // 否则 startPictureInPicture() 会静默失败。
@@ -60,7 +73,14 @@ final class PiPManager: NSObject, ObservableObject {
 
         let vc = AVPictureInPictureVideoCallViewController()
         vc.preferredContentSize = size
-        let hc = UIHostingController(rootView: AnyView(content))
+        vc.view.backgroundColor = UIColor(settings.scheme.background)
+
+        let display = PromptTextDisplay(
+            viewModel: session.viewModel,
+            settings: session.settings,
+            fontSize: session.fontSize
+        )
+        let hc = UIHostingController(rootView: AnyView(display))
         hc.view.backgroundColor = .clear
         vc.addChild(hc)
         hc.view.frame = vc.view.bounds
@@ -78,13 +98,17 @@ final class PiPManager: NSObject, ObservableObject {
         c.canStartPictureInPictureAutomaticallyFromInline = true
         controller = c
 
+        starting = true
+        message = "正在开启画中画…"
+
+        session.start()
         attemptStartPiP(attempt: 3)
     }
 
     private func attemptStartPiP(attempt: Int) {
         guard let c = controller else { starting = false; return }
         guard !c.isPictureInPictureActive else { starting = false; return }
-        // 系统判定当前不可悬浮时不要硬起，等一次或直接报错
+
         guard c.isPictureInPicturePossible else {
             if attempt > 1 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
@@ -119,6 +143,8 @@ final class PiPManager: NSObject, ObservableObject {
     }
 
     private func finish() {
+        session?.teardown()
+        session = nil
         running = false
         starting = false
         controller?.delegate = nil
@@ -141,10 +167,10 @@ final class PiPManager: NSObject, ObservableObject {
 
 // MARK: - AVPictureInPictureControllerDelegate
 
-extension PiPManager: AVPictureInPictureControllerDelegate {
+extension PiPManager: @preconcurrency AVPictureInPictureControllerDelegate {
 
-    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        DispatchQueue.main.async {
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        Task { @MainActor in
             self.starting = false
             self.running = true
             self.message = "悬浮中：切到相机或其他 App，小窗会留在上方"
@@ -152,13 +178,13 @@ extension PiPManager: AVPictureInPictureControllerDelegate {
         }
     }
 
-    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-        DispatchQueue.main.async { self.finish() }
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        Task { @MainActor in self.finish() }
     }
 
-    func pictureInPictureController(_ controller: AVPictureInPictureController,
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
-        DispatchQueue.main.async {
+        Task { @MainActor in
             self.starting = false
             self.running = false
             self.finish()
@@ -167,7 +193,7 @@ extension PiPManager: AVPictureInPictureControllerDelegate {
         }
     }
 
-    func pictureInPictureController(_ controller: AVPictureInPictureController,
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler
                                     completionHandler: @escaping (Bool) -> Void) {
         completionHandler(true)

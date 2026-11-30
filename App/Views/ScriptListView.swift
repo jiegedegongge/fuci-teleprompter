@@ -12,7 +12,6 @@ struct ScriptListView: View {
 
     @State private var editorScript: Script?
     @State private var editingNew = false
-    @State private var promptScript: Script?
     @State private var showSettings = false
 
     private var sorted: [Script] { scripts.sorted }
@@ -57,19 +56,6 @@ struct ScriptListView: View {
                     .environmentObject(scripts)
                     .environmentObject(settings)
             }
-            .fullScreenCover(item: $promptScript) { script in
-                PromptView(
-                    script: script,
-                    mode: settings.settings.mode,
-                    speed: settings.settings.speed,
-                    countdown: settings.settings.countdown,
-                    ratio: settings.settings.ratio,
-                    fontSize: settings.settings.fontSize
-                )
-                .environmentObject(scripts)
-                .environmentObject(settings)
-                .environmentObject(speech)
-            }
             .sheet(isPresented: $showSettings) {
                 StyleSettingsView()
                     .environmentObject(settings)
@@ -79,11 +65,10 @@ struct ScriptListView: View {
 
     // MARK: - 最近使用卡
     private func recentCard(_ script: Script) -> some View {
-        Button {
-            promptScript = script
-            scripts.markUsed(script.id)
-        } label: {
-            HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
+            Button {
+                editorScript = script
+            } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("最近使用")
                         .font(.caption)
@@ -95,7 +80,11 @@ struct ScriptListView: View {
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.8))
                 }
-                Spacer()
+            }
+            Spacer()
+            Button {
+                launchPiP(script)
+            } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "rectangle.on.rectangle")
                     Text("悬浮提词")
@@ -107,10 +96,23 @@ struct ScriptListView: View {
                 .foregroundColor(.purple)
                 .clipShape(Capsule())
             }
-            .padding(16)
-            .background(LinearGradient.purpleCard)
-            .clipShape(RoundedRectangle(cornerRadius: 20))
         }
+        .padding(16)
+        .background(LinearGradient.purpleCard)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+    }
+
+    /// 直接起画中画小窗，不经过全屏提词页。
+    private func launchPiP(_ script: Script) {
+        scripts.markUsed(script.id)
+        let size = PiPManager.pipSize(for: settings.settings.ratio)
+        PiPManager.shared.start(
+            script: script,
+            settings: settings.settings,
+            fontSize: settings.settings.fontSize,
+            speech: speech,
+            size: size
+        )
     }
 
     // MARK: - 稿件行
