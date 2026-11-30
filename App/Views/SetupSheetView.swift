@@ -47,10 +47,16 @@ struct SetupSheetView: View {
                     ratioCard
 
                     fontSizeCard
-
-                    startButton
                 }
                 .padding()
+                // 底部为固定开始按钮留出高度，避免最后一张卡片被压住
+                .padding(.bottom, 24)
+            }
+            // 开始悬浮按钮固定在面板底部，不随内容滚走
+            .safeAreaInset(edge: .bottom) {
+                startButton
+                    .padding()
+                    .background(.bar)
             }
             .navigationTitle("悬浮提词")
             .navigationBarTitleDisplayMode(.inline)
@@ -73,6 +79,8 @@ struct SetupSheetView: View {
                 .environmentObject(speech)
             }
         }
+        // sheet 强制全高：半屏自适应会压扁 ScrollView，导致底部按钮看不见
+        .presentationDetents([.large])
         .onAppear {
             let s = settings.settings
             mode = s.mode; speed = s.speed; countdown = s.countdown

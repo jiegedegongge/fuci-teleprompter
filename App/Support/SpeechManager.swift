@@ -1,7 +1,7 @@
 //
 //  SpeechManager.swift
 //  本机语音识别（跟读用），不联网、不录音保存
-//  加固：授权校验 / 格式兜底 / 错误不外抛，录音 tap 失败不致 App 崩溃
+//  加固：官方 record 权限 / .playAndRecord 单类别 / 格式兜底 / 错误不外抛
 //
 
 import Foundation
@@ -30,19 +30,19 @@ final class SpeechManager: ObservableObject {
             recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
         }
         authorization = SFSpeechRecognizer.authorizationStatus()
-        micAuthorized = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        micAuthorized = AVAudioApplication.shared.recordPermission == .granted
     }
 
-    /// 同时请求语音识别 + 麦克风授权
+    /// 同时请求语音识别 + 麦克风授权（麦克风走 AVAudioApplication 官方录音权限）
     func requestAuthorization() {
         SFSpeechRecognizer.requestAuthorization { status in
             Task { @MainActor in self.authorization = status }
         }
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized:
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
             micAuthorized = true
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { granted in
+        case .undetermined:
+            AVAudioApplication.requestRecordPermission { granted in
                 Task { @MainActor in self.micAuthorized = granted }
             }
         default:
@@ -56,7 +56,7 @@ final class SpeechManager: ObservableObject {
             lastError = "语音识别权限未开启"; return
         }
         guard micAuthorized else {
-            lastError = "麦克风权限未开启"; return
+            lastError = "麦克风权限未开启，请在设置中允许"; return
         }
         guard let recognizer, recognizer.isAvailable else {
             lastError = "本机语音识别不可用"; return
@@ -65,9 +65,13 @@ final class SpeechManager: ObservableObject {
         stop()
         lastError = nil
 
+        let session = AVAudioSession.sharedInstance()
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            // .playAndRecord 同时兼容画中画保活的播放与跟读录音，避免在
+            // playback / record 两个类别之间来回切换导致录音节点格式失效。
+            try session.setCategory(.playAndRecord,
+                                    mode: .measurement,
+                                    options: [.duckOthers, .mixWithOthers])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
             lastError = "音频会话启动失败：\(error.localizedDescription)"
@@ -75,13 +79,13 @@ final class SpeechManager: ObservableObject {
         }
 
         let inputNode = engine.inputNode
+        engine.prepare()
         let inputFormat = inputNode.outputFormat(forBus: 0)
-        let tapFormat: AVAudioFormat?
-        if inputFormat.sampleRate > 0, inputFormat.channelCount > 0 {
-            tapFormat = inputFormat
-        } else {
-            tapFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)
-        }
+        // 采样率 / 声道为 0 属于空格式，直接喂 installTap 会触发
+        // IsFormatSampleRateAndChannelCountValid 断言并抛 NSException；
+        // 空格式时传 nil，由引擎采用节点原生格式。
+        let formatOK = inputFormat.sampleRate > 0 && inputFormat.channelCount > 0
+        let tapFormat: AVAudioFormat? = formatOK ? inputFormat : nil
 
         let recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
         recognitionRequest.shouldReportPartialResults = true
@@ -93,7 +97,6 @@ final class SpeechManager: ObservableObject {
             self?.request?.append(buffer)
         }
 
-        engine.prepare()
         do {
             try engine.start()
         } catch {
