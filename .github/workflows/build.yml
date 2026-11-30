@@ -54,6 +54,12 @@ jobs:
             GENERATE_INFOPLIST_FILE=NO \
             clean build 2>&1 | tee build.log
 
+      - name: 修正 Info.plist（后台模式 / 麦克风 / 语音识别 / 图标声明）
+        run: |
+          set -euo pipefail
+          python3 scripts/fix_info_plists.py
+          plutil -p "$PWD/build/Build/Products/Release-iphoneos/Teleprompter.app/Info.plist" | grep -E 'CFBundleIdentifier|CFBundleDisplayName|UIBackgroundModes|CFBundleIconName' || true
+
       - name: Info.plist 转明文 + 生成代码签名槽位（预签名包不交付）
         run: |
           set -euo pipefail
