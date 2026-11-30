@@ -20,6 +20,7 @@ struct PromptView: View {
     @StateObject private var viewModel: PromptViewModel
     @State private var pipActive = false
     @State private var countdownLeft: Int?
+    @StateObject private var bag = CancellableBag()
 
     init(script: Script, mode: PromptMode, speed: Double, countdown: Countdown, ratio: FloatRatio, fontSize: CGFloat) {
         self.script = script
@@ -188,8 +189,11 @@ struct PromptView: View {
     private func bindFollow() {
         speech.$recognizedText
             .sink { text in viewModel.followUpdate(recognized: text) }
-            .store(in: &cancellables)
+            .store(in: &bag.set)
     }
+}
 
-    private var cancellables = Set<AnyCancellable>()
+/// 持有 Combine 订阅，避免在值类型 View 里改 self 的 cancellables
+private final class CancellableBag: ObservableObject {
+    var set = Set<AnyCancellable>()
 }

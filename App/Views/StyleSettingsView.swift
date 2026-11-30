@@ -89,7 +89,7 @@ struct StyleSettingsView: View {
             }
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
-                    .stroke(s == scheme ? Color.purple : Color.clear, lineWidth: 2)
+                    .stroke(s.scheme == scheme ? Color.purple : Color.clear, lineWidth: 2)
             )
         }
     }
