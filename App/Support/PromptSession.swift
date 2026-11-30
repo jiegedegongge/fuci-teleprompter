@@ -17,6 +17,7 @@ final class PromptSession: ObservableObject {
     let viewModel: PromptViewModel
     let settings: AppSettings
     let fontSize: CGFloat
+    private let scriptText: String
 
     private weak var speech: SpeechManager?
     private var bag = Set<AnyCancellable>()
@@ -26,6 +27,7 @@ final class PromptSession: ObservableObject {
         self.settings = settings
         self.fontSize = fontSize
         self.speech = speech
+        self.scriptText = script.plainContent
         viewModel = PromptViewModel(script: script, settings: settings)
     }
 
@@ -42,15 +44,23 @@ final class PromptSession: ObservableObject {
     }
 
     private func bindFollow() {
-        speech?.$recognizedText
-            .sink { [weak self] text in self?.viewModel.followUpdate(recognized: text) }
-            .store(in: &bag)
+        guard let speech else { return }
+        speech.onProgress = { [weak self] character in
+            self?.viewModel.goToCharacter(character)
+        }
+        speech.readingCharacter = { [weak self] in
+            self?.viewModel.currentCharacter ?? 0
+        }
 
         viewModel.$playing
             .sink { [weak self] playing in
-                guard let self else { return }
+                guard let self, let speech = self.speech else { return }
                 if self.settings.mode == .follow {
-                    if playing { self.speech?.start() } else { self.speech?.stop() }
+                    if playing {
+                        Task { await speech.start(text: self.scriptText) }
+                    } else {
+                        speech.stop()
+                    }
                 }
             }
             .store(in: &bag)

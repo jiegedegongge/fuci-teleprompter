@@ -108,6 +108,19 @@ final class PromptViewModel: ObservableObject {
         currentLine = line
     }
 
+    /// 语音跟随：按文稿字符偏移定位到对应行（对齐 CueCard characterPosition）
+    func goToCharacter(_ offset: Double) {
+        guard !flat.isEmpty else { return }
+        applyCharPosition(min(max(Int(offset), 0), flat.count))
+    }
+
+    /// 当前朗读位置的字符偏移（供语音跟随从手动拖动处接续）
+    var currentCharacter: Double {
+        guard !flat.isEmpty else { return 0 }
+        let start = lineStart.indices.contains(currentLine) ? lineStart[currentLine] : 0
+        return Double(start)
+    }
+
     // MARK: - 匀速滚动
     private func startTimer() {
         stopTimer()
