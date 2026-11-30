@@ -1,6 +1,6 @@
 //
 //  ScriptEditorView.swift
-//  稿件编辑 / 导入 txt、md
+//  稿件编辑（对照 CueCard HomeView：全屏编辑、AppColors 背景、标题 + 正文）。
 //
 
 import SwiftUI
@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct ScriptEditorView: View {
     @EnvironmentObject private var scripts: ScriptStore
     @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     let script: Script?
@@ -32,34 +33,41 @@ struct ScriptEditorView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
                     TextField("稿件标题", text: $title)
-                }
-                Section {
+                        .font(.title2.bold())
+                        .foregroundStyle(AppColors.textPrimary(for: colorScheme))
+
+                    Text("\(charCount) 字 · 约 \(estimated) 秒")
+                        .font(.footnote)
+                        .foregroundStyle(AppColors.textSecondary(for: colorScheme))
+
                     TextEditor(text: $content)
-                        .frame(minHeight: 260)
-                } header: {
-                    HStack {
-                        Text("正文")
-                        Spacer()
-                        Text("\(charCount) 字 · 约 \(estimated) 秒")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                        .font(.body)
+                        .foregroundStyle(AppColors.textPrimary(for: colorScheme))
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 320)
                 }
+                .padding(20)
             }
+            .scrollDismissesKeyboard(.immediately)
+            .background(AppColors.background(for: colorScheme).ignoresSafeArea())
             .navigationTitle(script == nil ? "新建稿件" : "编辑稿件")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("取消") { dismiss() }
+                        .foregroundStyle(AppColors.textSecondary(for: colorScheme))
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("导入") { showImporter = true }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("保存") { save() }
-                        .fontWeight(.semibold)
+                    HStack(spacing: 16) {
+                        Button("导入") { showImporter = true }
+                            .foregroundStyle(AppColors.textSecondary(for: colorScheme))
+                        Button("保存") { save() }
+                            .fontWeight(.semibold)
+                            .foregroundStyle(AppColors.green(for: colorScheme))
+                    }
                 }
             }
             .fileImporter(
