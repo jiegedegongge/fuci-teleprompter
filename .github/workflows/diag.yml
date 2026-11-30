@@ -1,0 +1,12 @@
+name: diag-runner
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  ubuntu-check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ubuntu runner ok"
