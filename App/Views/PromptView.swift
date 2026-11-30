@@ -18,9 +18,9 @@ struct PromptView: View {
     private let fontSize: CGFloat
 
     @StateObject private var viewModel: PromptViewModel
-    @State private var pipActive = false
     @State private var countdownLeft: Int?
     @StateObject private var bag = CancellableBag()
+    @ObservedObject private var pip = PiPManager.shared
 
     init(script: Script, mode: PromptMode, speed: Double, countdown: Countdown, ratio: FloatRatio, fontSize: CGFloat) {
         self.script = script
@@ -34,6 +34,15 @@ struct PromptView: View {
     }
 
     private var appSettings: AppSettings { settings.settings }
+
+    /// 小窗偏好尺寸，按浮窗比例
+    private var pipSize: CGSize {
+        switch appSettings.ratio {
+        case .r16_9: return CGSize(width: 640, height: 360)
+        case .r9_16: return CGSize(width: 360, height: 640)
+        case .r1_1: return CGSize(width: 480, height: 480)
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -51,16 +60,6 @@ struct PromptView: View {
             }
         }
         .statusBar(hidden: true)
-        .pipify(isPresented: $pipActive) {
-            PromptTextDisplay(viewModel: viewModel, settings: appSettings, fontSize: fontSize)
-                .onPipPlayPause { playing in
-                    if playing { viewModel.play() } else { viewModel.pause() }
-                }
-                .onPipSkip { forward in
-                    forward ? viewModel.forwardLines(5) : viewModel.backLines(5)
-                }
-                .pipBindProgress(progress: $viewModel.progress)
-        }
         .onTapGesture(count: 2) { viewModel.toggle() }
         .onAppear {
             RemoteCommands.bind(
@@ -75,7 +74,7 @@ struct PromptView: View {
         .onDisappear {
             RemoteCommands.unbind()
             speech.stop()
-            pipActive = false
+            PiPManager.shared.stop()
         }
         .onChange(of: viewModel.playing) { playing in
             if appSettings.mode == .follow {
@@ -102,11 +101,14 @@ struct PromptView: View {
             }
             Spacer()
             Button {
-                pipActive.toggle()
+                PiPManager.shared.onDidStart = { dismiss() }
+                PiPManager.shared.start(
+                    content: PromptTextDisplay(viewModel: viewModel, settings: appSettings, fontSize: fontSize),
+                    size: pipSize)
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "rectangle.on.rectangle")
-                    Text(pipActive ? "退出悬浮" : "悬浮")
+                    Text(pip.running ? "退出悬浮" : "悬浮")
                 }
                 .font(.subheadline).padding(.horizontal, 12).padding(.vertical, 8)
                 .background(.ultraThinMaterial)
