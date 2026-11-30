@@ -79,7 +79,7 @@ struct PromptView: View {
         }
         .onChange(of: viewModel.playing) { playing in
             if appSettings.mode == .follow {
-                if playing { try? speech.start() } else { speech.stop() }
+                if playing { speech.start() } else { speech.stop() }
             }
         }
     }
@@ -96,6 +96,9 @@ struct PromptView: View {
                 Text(script.title).font(.headline).foregroundColor(appSettings.scheme.textColor)
                 Text(viewModel.playing ? "播放中 · 速度 \(viewModel.speed, specifier: "%.1f")" : "已暂停 · 速度 \(viewModel.speed, specifier: "%.1f")")
                     .font(.caption).foregroundColor(appSettings.scheme.textColor.opacity(0.7))
+                if let err = speech.lastError {
+                    Text(err).font(.caption2).foregroundColor(.red)
+                }
             }
             Spacer()
             Button {
