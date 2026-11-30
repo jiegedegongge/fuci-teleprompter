@@ -12,7 +12,7 @@ struct ScriptListView: View {
 
     @State private var editorScript: Script?
     @State private var editingNew = false
-    @State private var setupScript: Script?
+    @State private var promptScript: Script?
     @State private var showSettings = false
 
     private var sorted: [Script] { scripts.sorted }
@@ -57,11 +57,18 @@ struct ScriptListView: View {
                     .environmentObject(scripts)
                     .environmentObject(settings)
             }
-            .sheet(item: $setupScript) { script in
-                SetupSheetView(script: script)
-                    .environmentObject(scripts)
-                    .environmentObject(settings)
-                    .environmentObject(speech)
+            .fullScreenCover(item: $promptScript) { script in
+                PromptView(
+                    script: script,
+                    mode: settings.settings.mode,
+                    speed: settings.settings.speed,
+                    countdown: settings.settings.countdown,
+                    ratio: settings.settings.ratio,
+                    fontSize: settings.settings.fontSize
+                )
+                .environmentObject(scripts)
+                .environmentObject(settings)
+                .environmentObject(speech)
             }
             .sheet(isPresented: $showSettings) {
                 StyleSettingsView()
@@ -73,7 +80,7 @@ struct ScriptListView: View {
     // MARK: - 最近使用卡
     private func recentCard(_ script: Script) -> some View {
         Button {
-            setupScript = script
+            promptScript = script
             scripts.markUsed(script.id)
         } label: {
             HStack(alignment: .center, spacing: 12) {

@@ -1,6 +1,6 @@
 //
 //  StyleSettingsView.swift
-//  样式调整：字号 / 配色 / 行距 / 对齐 / 镜像 / 参考线
+//  设置：运行模式 / 速度 / 倒计时 / 浮窗形状 / 字号 / 配色 / 行距 / 对齐 / 镜像 / 参考线
 //
 
 import SwiftUI
@@ -14,7 +14,26 @@ struct StyleSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
+                Section("运行方式") {
+                    Picker("模式", selection: $settings.settings.mode) {
+                        ForEach(PromptMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }.pickerStyle(.segmented)
+
+                    HStack {
+                        Text("速度 \(s.speed, specifier: "%.1f")")
+                        Slider(value: $settings.settings.speed, in: 1.0...8.0, step: 0.1)
+                    }
+
+                    Picker("倒计时", selection: $settings.settings.countdown) {
+                        ForEach(Countdown.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }.pickerStyle(.segmented)
+
+                    Picker("浮窗形状", selection: $settings.settings.ratio) {
+                        ForEach(FloatRatio.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }.pickerStyle(.segmented)
+                }
+
+                Section("字号") {
                     HStack {
                         Text("A").font(.caption)
                         Slider(value: $settings.settings.fontSize, in: 16...56, step: 1)
@@ -22,15 +41,15 @@ struct StyleSettingsView: View {
                     }
                     Text("每行约 \(Int(320 / max(s.fontSize, 10))) 个字")
                         .font(.caption).foregroundColor(.secondary)
-                } header: { Text("字号") }
+                }
 
-                Section {
+                Section("配色") {
                     HStack(spacing: 12) {
                         ForEach(PromptScheme.allCases, id: \.self) { scheme in
                             schemeSwatch(scheme)
                         }
                     }
-                } header: { Text("配色") }
+                }
 
                 Section {
                     Picker("行距", selection: $settings.settings.spacing) {
@@ -75,7 +94,10 @@ struct StyleSettingsView: View {
 
     private func schemeSwatch(_ scheme: PromptScheme) -> some View {
         Button {
-            settings.settings.scheme = scheme
+            // 显式重建 struct 再写回 @Published，确保配色立即刷新
+            var updated = settings.settings
+            updated.scheme = scheme
+            settings.settings = updated
         } label: {
             VStack(spacing: 6) {
                 Text("浮词")
