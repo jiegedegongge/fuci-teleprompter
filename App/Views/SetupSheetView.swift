@@ -8,6 +8,7 @@ import SwiftUI
 struct SetupSheetView: View {
     @EnvironmentObject private var scripts: ScriptStore
     @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var speech: SpeechManager
     @Environment(\.dismiss) private var dismiss
 
     let script: Script
@@ -69,6 +70,7 @@ struct SetupSheetView: View {
                 )
                 .environmentObject(scripts)
                 .environmentObject(settings)
+                .environmentObject(speech)
             }
         }
         .onAppear {

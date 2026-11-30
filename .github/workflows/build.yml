@@ -1,0 +1,118 @@
+name: 构建浮词提词器 IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 选择 Xcode 26
+        run: |
+          set -euo pipefail
+          X=""
+          for c in /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app /Applications/Xcode_26.1.1.app /Applications/Xcode_26.1.app /Applications/Xcode_26.0.1.app /Applications/Xcode_26.0.app; do
+            if [ -d "$c" ]; then X="$c"; break; fi
+          done
+          if [ -z "$X" ]; then X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true); fi
+          if [ -z "$X" ]; then echo "::error::runner 上没有 Xcode 26"; exit 1; fi
+          echo "选用: $X"
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成 Xcode 工程
+        run: xcodegen generate
+
+      - name: 列出工程方案
+        run: xcodebuild -list -project Teleprompter.xcodeproj
+
+      - name: 编译（build 不归档，避开 iOS 18.5 禁止 archive 阶段 ad-hoc 的限制）
+        run: |
+          set -euo pipefail
+          touch build.log
+          xcodebuild \
+            -project Teleprompter.xcodeproj \
+            -scheme Teleprompter \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE="" \
+            GENERATE_INFOPLIST_FILE=NO \
+            clean build 2>&1 | tee build.log
+
+      - name: Info.plist 转明文 + 生成代码签名槽位（预签名包不交付）
+        run: |
+          set -euo pipefail
+          APP="$PWD/build/Build/Products/Release-iphoneos/Teleprompter.app"
+          find "$APP" -name Info.plist -print0 | while IFS= read -r -d '' p; do plutil -convert xml1 "$p"; done
+          codesign --force --timestamp=none -s - "$APP"
+          codesign -vvv "$APP"
+
+      - name: 打包并校验（单 App、无扩展、图标已进包）
+        run: |
+          set -euo pipefail
+          APP="$PWD/build/Build/Products/Release-iphoneos/Teleprompter.app"
+          mkdir -p dist
+          rm -rf Payload dist/Teleprompter.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qr dist/Teleprompter.ipa Payload
+          python3 - <<'PY'
+          import plistlib, zipfile
+          z = zipfile.ZipFile('dist/Teleprompter.ipa')
+          names = z.namelist()
+          app_plist = 'Payload/Teleprompter.app/Info.plist'
+          app_bin   = 'Payload/Teleprompter.app/Teleprompter'
+          assert app_plist in names, '缺主 App Info.plist'
+          assert app_bin in names, '缺主程序 Teleprompter'
+          a = plistlib.loads(z.read(app_plist))
+          assert a.get('CFBundleIdentifier') == 'com.jiegedegongge.fuci', a.get('CFBundleIdentifier')
+          assert a.get('CFBundleDisplayName') == '浮词'
+          assert a.get('CFBundlePackageType') == 'APPL'
+          assert a.get('UIBackgroundModes') == ['audio'], '缺画中画后台模式'
+          assert a.get('NSMicrophoneUsageDescription'), '缺麦克风说明'
+          assert a.get('NSSpeechRecognitionUsageDescription'), '缺语音识别说明'
+          assert a.get('CFBundleIconName') == 'AppIcon', '缺图标声明'
+          assert z.read(app_bin)[:4] == b'\xcf\xfa\xed\xfe', '主程序不是 arm64 Mach-O'
+          car = [n for n in names if n.endswith('Assets.car')]
+          assert car, '图标资源 Assets.car 未进包'
+          print('[OK] 单 target / 图标 / 后台模式 / 麦克风 / 语音识别 全部就位')
+          PY
+          ls -lh dist
+
+      - name: 派生【未签名 IPA】（手机端签名工具直接导入）
+        run: |
+          set -euo pipefail
+          python3 scripts/make_unsigned_ipa.py \
+            dist/Teleprompter.ipa \
+            dist/Teleprompter-unsigned.ipa
+          ls -lh dist/Teleprompter-unsigned.ipa
+
+      - name: 上传产物（只传未签名包）
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuci-ipa
+          path: dist/Teleprompter-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: 上传构建日志（失败时排查）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuci-build-log
+          path: build.log
+          if-no-files-found: warn

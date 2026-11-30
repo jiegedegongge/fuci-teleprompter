@@ -19,6 +19,7 @@ final class PromptViewModel: ObservableObject {
 
     private var lineStart: [Int] = []
     private var flat: [Character] = []
+    private var match: Int = 0
     private var timer: Timer?
     private var lastTick: Date?
 
@@ -155,6 +156,7 @@ final class PromptViewModel: ObservableObject {
         let target = Script.stripMarkdown(recognized).filter { !$0.isWhitespace }
         guard !target.isEmpty else { return }
         let chars = Array(target)
+        match = 0
         for i in 0..<min(chars.count, flat.count) {
             if chars[i] == flat[i] {
                 match = i + 1

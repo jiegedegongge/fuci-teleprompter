@@ -1,35 +1,40 @@
+# 浮词 Teleprompter · iOS 提词器（单 target 主 App，无扩展）
+# 云端：GitHub Actions macOS + XcodeGen + xcodebuild(CODE_SIGNING_ALLOWED=NO)
+#       -> 未签名 IPA -> 手机端个人签名工具重签安装。
+
 name: Teleprompter
+
 options:
-  bundleIdPrefix: com.jiegedegongge
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
   developmentLanguage: zh-Hans
-  xcodeVersion: "15.0"
 
 settings:
-  BASE:
-    PRODUCT_BUNDLE_IDENTIFIER: com.jiegedegongge.fuci
-    PRODUCT_NAME: 浮词
-    SWIFT_VERSION: "5.0"
+  base:
+    SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1,2"
-    CODE_SIGN_STYLE: Manual
-    CODE_SIGNING_ALLOWED: NO
-    ENABLE_BITCODE: NO
-    INFOPLIST_FILE: App/Info.plist
-    LOCALIZATION_SWIFT_ENUM_GENERATION: Off
-    DEVELOPMENT_TEAM: ""
+    GENERATE_INFOPLIST_FILE: NO
 
 targets:
   Teleprompter:
     type: application
     platform: iOS
     sources:
-      - path: App
+      - App
     info:
       path: App/Info.plist
     settings:
       base:
-        PRODUCT_MODULE_NAME: Teleprompter
+        PRODUCT_BUNDLE_IDENTIFIER: com.jiegedegongge.fuci
+        PRODUCT_NAME: Teleprompter
+        GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-    entitlements:
-      path: App/Teleprompter.entitlements
+        INFOPLIST_KEY_CFBundleDisplayName: 浮词
+
+schemes:
+  Teleprompter:
+    build:
+      targets:
+        Teleprompter: all
+    archive:
+      config: Release

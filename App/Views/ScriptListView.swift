@@ -8,6 +8,7 @@ import SwiftUI
 struct ScriptListView: View {
     @EnvironmentObject private var scripts: ScriptStore
     @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var speech: SpeechManager
 
     @State private var editorScript: Script?
     @State private var editingNew = false
@@ -60,6 +61,7 @@ struct ScriptListView: View {
                 SetupSheetView(script: script)
                     .environmentObject(scripts)
                     .environmentObject(settings)
+                    .environmentObject(speech)
             }
             .sheet(isPresented: $showSettings) {
                 StyleSettingsView()
