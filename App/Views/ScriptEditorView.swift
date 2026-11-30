@@ -89,7 +89,7 @@ struct ScriptEditorView: View {
             copy.content = content
             scripts.update(copy)
         } else {
-            scripts.add(title: finalTitle, content: content)
+            _ = scripts.add(title: finalTitle, content: content)
         }
         dismiss()
     }

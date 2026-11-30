@@ -11,6 +11,7 @@ struct StyleSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     private var s: AppSettings { settings.settings }
+    private var speedText: String { String(format: "%.1f", s.speed) }
 
     var body: some View {
         NavigationStack {
@@ -23,7 +24,7 @@ struct StyleSettingsView: View {
                         .pickerStyle(.segmented)
                     }
 
-                    labeled("速度 \(s.speed, specifier: "%.1f")", detail: "匀速滚动时每秒字数。") {
+                    labeled("速度 \(speedText)", detail: "匀速滚动时每秒字数。") {
                         Slider(value: $settings.settings.speed, in: 1.0...8.0, step: 0.1)
                     }
 
