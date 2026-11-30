@@ -13,7 +13,7 @@ import plistlib
 import sys
 from pathlib import Path
 
-APP_ID = "com.jiegedegongge.fuci"
+APP_ID = "app.mulberry6323.twilight7904"
 APP_NAME = "浮词"
 EXEC = "Teleprompter"
 
