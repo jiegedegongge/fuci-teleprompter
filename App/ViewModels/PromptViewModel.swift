@@ -1,0 +1,167 @@
+//
+//  PromptViewModel.swift
+//  提词运行时：滚动、暂停、速度、行导航、跟读对齐
+//
+
+import Foundation
+import Combine
+import SwiftUI
+
+@MainActor
+final class PromptViewModel: ObservableObject {
+    @Published var lines: [String] = []
+    @Published var playing: Bool = false
+    @Published var currentLine: Int = 0
+    @Published var progress: Double = 0
+    @Published var speed: Double
+    @Published var mode: PromptMode
+    @Published var elapsed: TimeInterval = 0
+
+    private var lineStart: [Int] = []
+    private var flat: [Character] = []
+    private var timer: Timer?
+    private var lastTick: Date?
+
+    var totalLines: Int { lines.count }
+    var currentLineText: String {
+        guard lines.indices.contains(currentLine) else { return "" }
+        return lines[currentLine]
+    }
+    var remainingSeconds: Int {
+        guard speed > 0, !flat.isEmpty else { return 0 }
+        let left = flat.count - Int(progress * Double(flat.count))
+        return max(0, Int(ceil(Double(left) / speed)))
+    }
+
+    init(script: Script, settings: AppSettings) {
+        let raw = script.plainContent
+        let split = raw.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        self.lines = split.isEmpty ? [raw] : split
+        self.speed = settings.speed
+        self.mode = settings.mode
+        buildIndex()
+    }
+
+    private func buildIndex() {
+        flat = []
+        lineStart = []
+        for line in lines {
+            lineStart.append(flat.count)
+            flat.append(contentsOf: line.filter { !$0.isWhitespace })
+        }
+    }
+
+    // MARK: - 播放控制
+    func play() {
+        guard !playing else { return }
+        playing = true
+        lastTick = Date()
+        startTimer()
+    }
+
+    func pause() {
+        playing = false
+        stopTimer()
+    }
+
+    func toggle() { playing ? pause() : play() }
+
+    func restart() {
+        currentLine = 0
+        progress = 0
+        elapsed = 0
+        pause()
+    }
+
+    func setSpeed(_ value: Double) {
+        speed = min(10, max(0.5, value))
+    }
+
+    // MARK: - 行导航
+    func goLine(_ index: Int) {
+        currentLine = min(max(index, 0), totalLines - 1)
+        updateProgressFromLine()
+    }
+
+    func backLines(_ n: Int) { goLine(currentLine - n) }
+    func forwardLines(_ n: Int) { goLine(currentLine + n) }
+
+    private func updateProgressFromLine() {
+        guard !flat.isEmpty else { progress = 0; return }
+        let start = lineStart.indices.contains(currentLine) ? lineStart[currentLine] : 0
+        progress = Double(start) / Double(flat.count)
+    }
+
+    /// 拖动进度条后按比例定位
+    func applyProgress(_ value: Double) {
+        guard !flat.isEmpty else { return }
+        let clamped = min(max(value, 0), 1)
+        progress = clamped
+        let char = Int((clamped * Double(flat.count)).rounded())
+        var line = 0
+        for (i, start) in lineStart.enumerated() {
+            if char >= start { line = i }
+        }
+        currentLine = line
+    }
+
+    // MARK: - 匀速滚动
+    private func startTimer() {
+        stopTimer()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] t in
+            Task { @MainActor in
+                self?.tick()
+            }
+        }
+    }
+
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func tick() {
+        guard playing else { return }
+        let now = Date()
+        let dt = lastTick?.timeIntervalSince(now) ?? 0
+        lastTick = now
+        elapsed += abs(dt)
+
+        if mode == .auto {
+            let advance = speed * abs(dt)
+            let chars = Int((progress * Double(flat.count)).rounded()) + Int(advance)
+            applyCharPosition(chars)
+        }
+    }
+
+    private func applyCharPosition(_ charIndex: Int) {
+        guard !flat.isEmpty else { return }
+        let clamped = min(max(charIndex, 0), flat.count)
+        progress = Double(clamped) / Double(flat.count)
+        // 反推行号
+        var line = 0
+        for (i, start) in lineStart.enumerated() {
+            if clamped >= start { line = i }
+        }
+        currentLine = line
+        if clamped >= flat.count { pause() }
+    }
+
+    // MARK: - 跟读对齐
+    func followUpdate(recognized: String) {
+        guard mode == .follow, playing else { return }
+        let target = Script.stripMarkdown(recognized).filter { !$0.isWhitespace }
+        guard !target.isEmpty else { return }
+        let chars = Array(target)
+        for i in 0..<min(chars.count, flat.count) {
+            if chars[i] == flat[i] {
+                match = i + 1
+            } else {
+                break
+            }
+        }
+        applyCharPosition(match)
+    }
+}

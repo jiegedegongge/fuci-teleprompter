@@ -1,0 +1,69 @@
+//
+//  Script.swift
+//  浮词提词器
+//
+
+import Foundation
+
+/// 一篇口播稿件
+struct Script: Identifiable, Codable, Equatable {
+    let id: UUID
+    var title: String
+    var content: String
+    var createdAt: Date
+    var updatedAt: Date
+    var lastUsedAt: Date?
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        content: String,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        lastUsedAt: Date? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.content = content
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.lastUsedAt = lastUsedAt
+    }
+
+    /// 正文字数（去掉空白与换行）
+    var characterCount: Int {
+        content.reduce(0) { $0 + ($1.isWhitespace ? 0 : 1) }
+    }
+
+    /// 按给定语速（字/秒）估算朗读秒数
+    func estimatedSeconds(wordsPerSecond: Double) -> Int {
+        guard wordsPerSecond > 0 else { return 0 }
+        return Int(ceil(Double(characterCount) / wordsPerSecond))
+    }
+
+    /// 摘要（列表预览）
+    var preview: String {
+        let cleaned = content
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return String(cleaned.prefix(60))
+    }
+
+    /// 去掉 Markdown 标记后的纯正文
+    var plainContent: String {
+        Self.stripMarkdown(content)
+    }
+
+    static func stripMarkdown(_ text: String) -> String {
+        var out = text
+        // 标题 # 、列表 - * 、引用 > 、加粗/斜体/行内代码符号
+        let patterns = [
+            "^#{1,6}\\s*", "^\\s*>\\s*", "^\\s*[-*+]\\s+", "^\\s*\\d+[.)]\\s+",
+            "\\*\\*", "\\*", "`", "\\[", "\\]", "\\(#.*?\\)",
+        ]
+        for p in patterns {
+            out = out.replacingOccurrences(of: p, with: "", options: .regularExpression)
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

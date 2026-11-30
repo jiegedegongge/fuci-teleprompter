@@ -1,0 +1,35 @@
+name: Teleprompter
+options:
+  bundleIdPrefix: com.jiegedegongge
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: zh-Hans
+  xcodeVersion: "15.0"
+
+settings:
+  BASE:
+    PRODUCT_BUNDLE_IDENTIFIER: com.jiegedegongge.fuci
+    PRODUCT_NAME: 浮词
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGNING_ALLOWED: NO
+    ENABLE_BITCODE: NO
+    INFOPLIST_FILE: App/Info.plist
+    LOCALIZATION_SWIFT_ENUM_GENERATION: Off
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  Teleprompter:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    info:
+      path: App/Info.plist
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: Teleprompter
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    entitlements:
+      path: App/Teleprompter.entitlements
