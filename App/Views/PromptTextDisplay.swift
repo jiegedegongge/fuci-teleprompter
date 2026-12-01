@@ -1,7 +1,7 @@
 //
 //  PromptTextDisplay.swift
 //  提词文字显示（全屏与 PiP 复用）
-//  - 过去行整行变灰；当前行已读字符逐字变灰，未读保持原色。
+//  - 整行着色：读过的行整行变灰，当前行及未读行保持原色。
 //  - 开拍倒计时：顶部「双击可暂停提词」胶囊 + 居中大圈数字，倒计时结束后消失。
 //  - 小窗双击切换播放 / 暂停。
 //
@@ -25,9 +25,10 @@ struct PromptTextDisplay: View {
                             // 顶部留白，让当前行停在参考线处
                             Color.clear.frame(height: geo.size.height * settings.guidePosition)
                             ForEach(Array(viewModel.lines.enumerated()), id: \.offset) { idx, line in
-                                Text(lineAttributed(line, idx: idx))
+                                Text(line)
                                     .font(.system(size: fontSize, weight: .semibold))
                                     .multilineTextAlignment(settings.align.alignment)
+                                    .foregroundColor(textColor(for: idx))
                                     .frame(maxWidth: .infinity, alignment: frameAlignment)
                                     .padding(.horizontal, 16)
                                     .id(idx)
@@ -61,41 +62,12 @@ struct PromptTextDisplay: View {
         }
     }
 
-    // MARK: - 逐字着色
+    // MARK: - 整行着色（读过的行整行变灰，当前行及未读行保持原色）
 
-    private func lineAttributed(_ line: String, idx: Int) -> AttributedString {
+    private func textColor(for idx: Int) -> Color {
         let base = scheme.textColor
-        let gray = base.opacity(0.35)
-
-        if idx < viewModel.currentLine {
-            var a = AttributedString(line)
-            a.foregroundColor = gray
-            return a
-        }
-        if idx > viewModel.currentLine {
-            return AttributedString(line)
-        }
-
-        // 当前行：按已读到的非空白字符逐字变灰
-        let read = viewModel.currentLineReadCount
-        var result = AttributedString()
-        var seen = 0
-        for ch in line {
-            var a = AttributedString(String(ch))
-            if !ch.isSpokenChar {
-                // 标点 / 空白：不参与变灰计数；落在已读区内时也一起变灰，
-                // 避免「说完的一句话里标点还亮着」的割裂感。
-                a.foregroundColor = seen < read ? gray : base
-            } else if seen < read {
-                a.foregroundColor = gray
-                seen += 1
-            } else {
-                a.foregroundColor = base
-                seen += 1
-            }
-            result.append(a)
-        }
-        return result
+        if idx < viewModel.currentLine { return base.opacity(0.35) }
+        return base
     }
 
     @ViewBuilder

@@ -28,7 +28,7 @@ final class PromptViewModel: ObservableObject {
     private var flat: [Character] = []
     private var timer: Timer?
     private var lastTick: Date?
-    /// 当前已读到的朗读字符下标（去空白后的 flat 索引），供逐字变灰使用。
+    /// 当前文稿字符下标（进度条 / 自动滚动定位用）。
     private(set) var currentCharIndex: Int = 0
 
     var totalLines: Int { lines.count }
@@ -126,18 +126,11 @@ final class PromptViewModel: ObservableObject {
         applyCharPosition(min(max(Int(offset), 0), flat.count))
     }
 
-    /// 当前朗读位置的朗读字符下标（供语音跟随从手动拖动处接续）
+    /// 当前朗读位置的朗读字符下标（供语音跟随从手动拖动处接续）；按行取行首。
     var currentCharacter: Double {
-        Double(currentCharIndex)
-    }
-
-    /// 当前行内已读到第几个非空白字符（逐字变灰用）。
-    var currentLineReadCount: Int {
-        guard lines.indices.contains(currentLine) else { return 0 }
-        let start = lineStart[currentLine]
-        let nextStart = currentLine + 1 < lineStart.count ? lineStart[currentLine + 1] : flat.count
-        let inLine = currentCharIndex - start
-        return min(max(inLine, 0), max(nextStart - start, 0))
+        guard !flat.isEmpty else { return 0 }
+        let start = lineStart.indices.contains(currentLine) ? lineStart[currentLine] : 0
+        return Double(start)
     }
 
     // MARK: - 匀速滚动
