@@ -37,6 +37,8 @@ final class SpeechManager: ObservableObject {
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    /// 新引擎后端（iOS 27+）；为 nil 时走老 SFSpeechRecognizer 兜底。
+    private var backend: SpeechBackend?
     private var tracker: VoiceTracker?
     private var contextualWords: [String] = []
     private var listeningSince: Date?
@@ -87,12 +89,31 @@ final class SpeechManager: ObservableObject {
         }
         guard current == generation else { return }
 
-        guard let recognizer = Self.recognizer() else {
-            status = .unavailable("本机语音识别不可用")
-            lastError = "本机语音识别不可用"
-            return
+        // 优先新引擎（iOS 27+ 本机新模型）；不可用或建链失败则回退老引擎。
+        var newBackend: SpeechBackend?
+        if #available(iOS 27.0, *) {
+            do {
+                let engine = try await ModernSpeechEngine(locale: Locale(identifier: "zh-CN"))
+                engine.onResult = { [weak self] text in
+                    Task { @MainActor in self?.heardText(text) }
+                }
+                newBackend = engine
+            } catch {
+                newBackend = nil
+            }
         }
-        self.recognizer = recognizer
+        guard current == generation else { return }
+        self.backend = newBackend
+        audioTarget.setBackend(newBackend)
+
+        if newBackend == nil {
+            guard let recognizer = Self.recognizer() else {
+                status = .unavailable("本机语音识别不可用")
+                lastError = "本机语音识别不可用"
+                return
+            }
+            self.recognizer = recognizer
+        }
 
         do {
             try await microphone.start(into: audioTarget)
@@ -116,7 +137,10 @@ final class SpeechManager: ObservableObject {
         isListening = true
         listeningSince = Date()
         lastError = nil
-        beginRecognition()
+
+        if newBackend == nil {
+            beginRecognition()
+        }
         await restartEngine()
     }
 
@@ -127,7 +151,10 @@ final class SpeechManager: ObservableObject {
         task = nil
         request?.endAudio()
         request = nil
-        audioTarget.set(nil)
+        backend?.stop()
+        backend = nil
+        audioTarget.setRequest(nil)
+        audioTarget.setBackend(nil)
         microphone.stop()
         if let configurationObserver {
             NotificationCenter.default.removeObserver(configurationObserver)
@@ -156,7 +183,7 @@ final class SpeechManager: ObservableObject {
         recognitionRequest.taskHint = .dictation
         recognitionRequest.contextualStrings = contextualWords
         self.request = recognitionRequest
-        audioTarget.set(recognitionRequest)
+        audioTarget.setRequest(recognitionRequest)
 
         task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
             Task { @MainActor in
@@ -183,6 +210,35 @@ final class SpeechManager: ObservableObject {
             onProgress?(character)
         }
         self.tracker = tracker
+    }
+
+    /// 新引擎回流的整段文本：切成词/字后交给同一套 VoiceTracker 对齐。
+    private func heardText(_ text: String) {
+        let tokens = Self.tokens(from: text)
+        guard !tokens.isEmpty else { return }
+        recognizedText = text
+        heard(tokens)
+    }
+
+    /// 按空白与标点切段；中文等无空格语言逐字展开，英文/数字整段保留。
+    private static func tokens(from text: String) -> [String] {
+        var result: [String] = []
+        for seg in text.split(whereSeparator: { $0.isWhitespace || $0.isPunctuation }) {
+            let s = String(seg)
+            if s.contains(where: isCJK) {
+                for ch in s where ch.isLetter || ch.isNumber { result.append(String(ch)) }
+            } else {
+                result.append(s)
+            }
+        }
+        return result
+    }
+
+    private static func isCJK(_ ch: Character) -> Bool {
+        guard let u = ch.unicodeScalars.first else { return false }
+        return (u.value >= 0x4E00 && u.value <= 0x9FFF)
+            || (u.value >= 0x3400 && u.value <= 0x4DBF)
+            || (u.value >= 0xF900 && u.value <= 0xFAFF)
     }
 
     private func restartEngine() async {
@@ -266,17 +322,23 @@ private final class Microphone: @unchecked Sendable {
     }
 }
 
-/// 主线程设置 request，音频线程读取。
+/// 主线程设置后端，音频线程读取。
 private final class AudioTarget: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var backend: SpeechBackend?
 
-    func set(_ request: SFSpeechAudioBufferRecognitionRequest?) {
+    func setRequest(_ request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.withLock { self.request = request }
+    }
+
+    func setBackend(_ backend: SpeechBackend?) {
+        lock.withLock { self.backend = backend }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.withLock { request }?.append(buffer)
+        lock.withLock { backend }?.append(buffer)
     }
 }
 
