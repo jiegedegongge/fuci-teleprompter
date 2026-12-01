@@ -346,9 +346,6 @@ final class SpeechManager: ObservableObject {
     ) async throws -> SpeechBackend {
         // 严格按 Apple 官方顺序，缺一步都会静默无结果或抛 unknown context：
         // 设备支持 → 中文 locale → 模型资产就绪 → 兼容格式 → prepareToAnalyze → setContext → start。
-        guard DictationTranscriber.isAvailable else {
-            throw NewBackendError.deviceUnavailable
-        }
         // 锁中文：不用 Locale.current（外文系统会拿到外文转写器）。
         let zh = Locale(identifier: "zh-CN")
         let equivalent = await DictationTranscriber.supportedLocale(equivalentTo: zh)

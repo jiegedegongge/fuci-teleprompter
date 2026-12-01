@@ -134,7 +134,7 @@ final class NewDictationBackend: @unchecked Sendable, SpeechBackend {
         inputBuilder.finish()
         let task = collectTask
         Task {
-            await analyzer.finalizeAndFinishThroughEndOfInput()
+            try? await analyzer.finalizeAndFinishThroughEndOfInput()
             // 等结果消费者把尾部收完再取消，避免丢最后一句话。
             await task?.value
             await analyzer.cancelAndFinishNow()
