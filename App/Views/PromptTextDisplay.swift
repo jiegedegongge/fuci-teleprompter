@@ -150,9 +150,17 @@ struct PromptTextDisplay: View {
     }
 
     private var statusCapsuleText: String? {
+        // 语音识别状态优先显示：以前只显示倒计时/暂停提示，
+        // 识别完全没工作时用户看不到任何反馈，只能以为「它听不着我」。
+        if let line = session.speechStatusLine { return line }
         if session.countdownLeft != nil { return "双击可暂停提词" }
         if !viewModel.playing { return "双击恢复提示词" }
         return nil
+    }
+
+    private var statusIsAlert: Bool {
+        guard let line = session.speechStatusLine else { return false }
+        return line.hasPrefix("语音异常") || line.hasPrefix("语音不可用")
     }
 
     @ViewBuilder
@@ -161,9 +169,10 @@ struct PromptTextDisplay: View {
             Text(text)
                 .font(.caption)
                 .foregroundColor(.white)
+                .lineLimit(2)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .background(Capsule().fill(Color.blue))
+                .background(Capsule().fill(statusIsAlert ? Color.red : Color.blue))
                 .padding(.top, 12)
         }
     }

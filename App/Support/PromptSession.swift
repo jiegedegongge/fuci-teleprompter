@@ -18,6 +18,8 @@ import SwiftUI
 final class PromptSession: ObservableObject {
 
     @Published private(set) var countdownLeft: Int?
+    /// 悬浮窗顶部显示语音识别实时状态：让用户一眼看出「在听」还是「没进音频」。
+    @Published private(set) var speechStatusLine: String?
 
     let viewModel: PromptViewModel
     let settings: AppSettings
@@ -65,6 +67,12 @@ final class PromptSession: ObservableObject {
             }
             .store(in: &bag)
 
+        // 识别状态可视：任一状态字段变化都刷新顶部提示。
+        speech.$status.sink { [weak self] _ in self?.refreshSpeechStatus() }.store(in: &bag)
+        speech.$lastError.sink { [weak self] _ in self?.refreshSpeechStatus() }.store(in: &bag)
+        speech.$lastHeardText.sink { [weak self] _ in self?.refreshSpeechStatus() }.store(in: &bag)
+        speech.$isListening.sink { [weak self] _ in self?.refreshSpeechStatus() }.store(in: &bag)
+
         viewModel.$playing
             .sink { [weak self] playing in
                 guard let self, let speech = self.speech else { return }
@@ -77,6 +85,28 @@ final class PromptSession: ObservableObject {
                 }
             }
             .store(in: &bag)
+    }
+
+    private func refreshSpeechStatus() {
+        guard settings.mode == .follow, let speech else { speechStatusLine = nil; return }
+        if let err = speech.lastError, !err.isEmpty {
+            speechStatusLine = "语音异常：\(err)"
+            return
+        }
+        switch speech.status {
+        case .listening:
+            let heard = speech.lastHeardText
+            if heard.isEmpty {
+                speechStatusLine = "正在听，请说话…（\(speech.engineLabel)）"
+            } else {
+                let tail = String(heard.suffix(10))
+                speechStatusLine = "已听到：\(tail)（\(speech.engineLabel)）"
+            }
+        case .unavailable(let reason):
+            speechStatusLine = "语音不可用：\(reason)"
+        case .idle:
+            speechStatusLine = nil
+        }
     }
 
     private func startCountdownIfNeeded() {

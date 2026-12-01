@@ -102,6 +102,34 @@ struct StyleSettingsView: View {
                     }
                 }
 
+                Section("语音识别（跟读模式）") {
+                    labeled("允许云端兜底", detail: "本机语言包没装时也能听；仅传音频给系统识别，不保存。") {
+                        Toggle("", isOn: Binding(
+                            get: { !speech.forceOnDeviceRecognition },
+                            set: { speech.forceOnDeviceRecognition = !$0 }
+                        )).labelsHidden()
+                    }
+                    if #available(iOS 26.0, *) {
+                        labeled("试用新引擎", detail: "默认关闭。新引擎收不到声音会自动切回本机识别。") {
+                            Toggle("", isOn: $speech.preferNewEngine).labelsHidden()
+                        }
+                    }
+                    Button("重新请求语音与麦克风权限") { speech.requestAuthorization() }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("权限：语音 \(speech.authorization == .authorized ? "已允许" : "未允许") · 麦克风 \(speech.micAuthorized ? "已允许" : "未允许")")
+                        Text("状态：\(speech.statusText) · 引擎：\(speech.engineLabel)")
+                        Text("识别回调 \(speech.heardCallbackCount) 次")
+                        if !speech.lastHeardText.isEmpty {
+                            Text("最近听到：\(speech.lastHeardText)").lineLimit(2)
+                        }
+                        if let err = speech.lastError {
+                            Text("错误：\(err)").foregroundColor(.red)
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(AppColors.textSecondary(for: colorScheme))
+                }
+
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("浮词 \(BuildInfo.shortVersion) (Build \(BuildInfo.build)) · \(BuildInfo.commit)")

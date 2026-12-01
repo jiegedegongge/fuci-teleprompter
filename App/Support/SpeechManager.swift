@@ -36,6 +36,29 @@ final class SpeechManager: ObservableObject {
     @Published var lastError: String?
     @Published private(set) var engineLabel: String = "未启动"
 
+    /// 是否优先尝试 iOS 26 新引擎。默认关闭：新引擎需要模型资源就绪，
+    /// 在部分设备上会静默收不到音频，导致「说话没反应」。老引擎更稳。
+    @Published var preferNewEngine: Bool = UserDefaults.standard.bool(forKey: "fuci.preferNewEngine") {
+        didSet { UserDefaults.standard.set(preferNewEngine, forKey: "fuci.preferNewEngine") }
+    }
+    /// 强制只用本机模型（模型未下载时会完全识别不到）。默认关闭，允许系统按需回云端。
+    @Published var forceOnDeviceRecognition: Bool = UserDefaults.standard.bool(forKey: "fuci.forceOnDevice") {
+        didSet { UserDefaults.standard.set(forceOnDeviceRecognition, forKey: "fuci.forceOnDevice") }
+    }
+    /// 诊断用：最近一次真正听到的文字（含临时结果），界面上直接显示，
+    /// 让用户能一眼看出「麦克风在听」还是「完全没进音频」。
+    @Published private(set) var lastHeardText: String = ""
+    /// 诊断用：识别回调次数。0 表示音频或识别任务根本没跑起来。
+    @Published private(set) var heardCallbackCount: Int = 0
+
+    var statusText: String {
+        switch status {
+        case .idle: return "未启动"
+        case .listening: return "正在听"
+        case .unavailable(let reason): return "不可用：\(reason)"
+        }
+    }
+
     /// 语音已读到「朗读字符流」的第几个字符（0..<朗读字符数）。
     var onProgress: ((Double) -> Void)?
     /// 当前阅读行所在朗读字符位置；仅在启动/手动跳转时读取一次。
@@ -51,6 +74,7 @@ final class SpeechManager: ObservableObject {
     private var altBackend: SpeechBackend?
     private var listeningSince: Date?
     private var configurationObserver: NSObjectProtocol?
+    private var restartTimer: Timer?
     private var generation = 0
     private var scriptText: String = ""
 
@@ -82,6 +106,7 @@ final class SpeechManager: ObservableObject {
         scriptText = text
         generation += 1
         let current = generation
+        heardCallbackCount = 0
 
         // 每次启动都重建对齐器（否则同一文稿第二次播放会从上次的游标继续）；
         // 再从当前阅读行接续一次，用于暂停后恢复。
@@ -98,7 +123,10 @@ final class SpeechManager: ObservableObject {
         guard current == generation else { return }
 
         var useNew = false
-        if #available(iOS 26.0, *) {
+        // 默认走成熟稳定的 SFSpeech 本机识别；新引擎需要用户显式开启。
+        // 原实现默认启用新引擎，一旦它静默收不到音频就完全不启动老引擎，
+        // 表现为「说话没反应」，且界面没有任何提示。
+        if #available(iOS 26.0, *), preferNewEngine {
             do {
                 let backend = try await Self.makeNewBackend(
                     words: contextualWords,
@@ -151,13 +179,29 @@ final class SpeechManager: ObservableObject {
         listeningSince = Date()
         lastError = nil
 
-        if !useNew { beginRecognition() }
+        if !useNew {
+            beginRecognition()
+        } else {
+            scheduleSilenceWatchdog(current: current)
+        }
         await restartEngine()
+    }
+
+    /// 新引擎看门狗：8 秒内一个识别回调都没有，判定为静默失败，自动切回老引擎。
+    private func scheduleSilenceWatchdog(current: Int) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard self.isListening, current == self.generation, self.heardCallbackCount == 0 else { return }
+            self.lastError = "新引擎 8 秒没有收到识别结果，已自动切回本机识别"
+            self.handleNewBackendFailure(NewBackendError.noResult)
+        }
     }
 
     func stop() {
         listeningSince = nil
         generation += 1
+        restartTimer?.invalidate()
+        restartTimer = nil
         task?.cancel()
         task = nil
         request?.endAudio()
@@ -197,18 +241,35 @@ final class SpeechManager: ObservableObject {
         committer.reset()
 
         let recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
-        recognitionRequest.requiresOnDeviceRecognition = true
+        // 关键：不要无条件强制本机识别。supportsOnDeviceRecognition 只代表设备
+        // 有能力，不代表对应语言包已下载；强制本机而模型缺失时会「静默收不到任何
+        // 结果」。默认让系统在本机可用时用本机、否则回云端，先保证听得见。
+        recognitionRequest.requiresOnDeviceRecognition = forceOnDeviceRecognition
         recognitionRequest.shouldReportPartialResults = true
         recognitionRequest.taskHint = .dictation
         recognitionRequest.contextualStrings = contextualWords
         self.request = recognitionRequest
         audioTarget.set(recognitionRequest)
 
+        // 定时收尾重启：系统识别单次请求有上限，长时间跟读会静默停住；
+        // 主动 endAudio 触发 final 后重建，跟读不中断。
+        restartTimer?.invalidate()
+        restartTimer = Timer.scheduledTimer(withTimeInterval: 50, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isListening, current == self.generation else { return }
+                self.request?.endAudio()
+            }
+        }
+
         task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
             Task { @MainActor in
                 guard let self, current == self.generation else { return }
                 let full = result?.bestTranscription.formattedString ?? ""
-                if !full.isEmpty { self.recognizedText = full }
+                if !full.isEmpty {
+                    self.recognizedText = full
+                    self.lastHeardText = full
+                    self.heardCallbackCount += 1
+                }
                 let isFinal = (result?.isFinal ?? false) || error != nil
                 // 公共前缀提交：临时结果被改写也不重复推进；final 时整段收尾。
                 if !full.isEmpty { self.feedTranscript(fullText: full) }
@@ -243,7 +304,11 @@ final class SpeechManager: ObservableObject {
 
     /// 新管道回流：stable 是已定稿拼接，preview 含易变尾部只用于显示。
     private func heardStable(_ stable: String, preview: String) {
-        if !preview.isEmpty { recognizedText = preview }
+        if !preview.isEmpty {
+            recognizedText = preview
+            lastHeardText = preview
+            heardCallbackCount += 1
+        }
         if !stable.isEmpty { feedTranscript(fullText: stable) }
     }
 
@@ -323,27 +388,58 @@ final class SpeechManager: ObservableObject {
     }
 
     private static func recognizer(for text: String) -> SFSpeechRecognizer? {
-        let language = NLLanguageRecognizer.dominantLanguage(for: text).map { Locale.Language(identifier: $0.rawValue) }
-            ?? Locale.current.language
-        let script = writing(of: language)
-        let preferred = Locale.preferredLanguages.map { Locale.Language(identifier: $0) }
-        let region = Locale.current.region
-        func rank(_ locale: Locale) -> Int {
-            if let index = preferred.firstIndex(where: {
-                $0.languageCode == locale.language.languageCode && $0.region == locale.region
-            }) { return index }
-            let sameLanguage = locale.language.languageCode == language.languageCode
-            if sameLanguage && locale.region == region { return preferred.count }
-            return preferred.count + (sameLanguage ? 1 : 2)
-        }
-        let ordered = SFSpeechRecognizer.supportedLocales()
-            .filter { writing(of: $0.language) == script }
-            .map { (locale: $0, rank: rank($0)) }
-            .sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.locale.identifier < $1.locale.identifier }
-        for (locale, _) in ordered {
-            if let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition {
-                return recognizer
+        // 语种选择：先跟系统首选语言（中文设备必拿中文识别器）。
+        // 旧实现用 NLLanguageRecognizer 猜台本语种，中英混排会被猜成英文，
+        // 于是拿英文识别器听中文 → 完全识别不到，用户感觉「它听不着我说话」。
+        let supported = SFSpeechRecognizer.supportedLocales()
+        let preferredTags = Locale.preferredLanguages
+        let dominant = NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue ?? ""
+
+        func candidates(for tag: String) -> [String] {
+            let l = Locale.Language(identifier: tag)
+            let code = l.languageCode?.identifier ?? ""
+            let region = l.region?.identifier
+            var out: [String] = []
+            if !code.isEmpty {
+                if let region { out.append("\(code)-\(region)") }
+                out.append(code)
+                if code == "zh" { out += ["zh-CN", "zh-Hans-CN", "zh-Hans"] }
             }
+            return out
+        }
+
+        // 只有「几乎没有汉字、几乎全是字母」的纯外文台本才以识别出的语种优先。
+        let han = text.unicodeScalars.filter {
+            (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
+        }.count
+        let latin = text.unicodeScalars.filter { $0.properties.isAlphabetic }.count
+        let scriptDominant = (han < 8 && latin > han * 3) ? dominant : ""
+
+        var wanted: [String] = []
+        for tag in [scriptDominant, preferredTags.first ?? "", dominant, "zh-CN", "en-US"] {
+            guard !tag.isEmpty else { continue }
+            for id in candidates(for: tag) where !wanted.contains(id) { wanted.append(id) }
+        }
+
+        func match(_ id: String) -> SFSpeechRecognizer? {
+            if let exact = supported.first(where: { $0.identifier.lowercased() == id.lowercased() }) {
+                return SFSpeechRecognizer(locale: exact)
+            }
+            let code = Locale.Language(identifier: id).languageCode?.identifier ?? ""
+            if let any = supported.first(where: {
+                $0.language.languageCode?.identifier.lowercased() == code.lowercased()
+            }) {
+                return SFSpeechRecognizer(locale: any)
+            }
+            return nil
+        }
+
+        // 先挑支持本机识别的（离线可用），没有再退到任意可用识别器。
+        for id in wanted {
+            if let r = match(id), r.supportsOnDeviceRecognition { return r }
+        }
+        for id in wanted {
+            if let r = match(id), r.isAvailable { return r }
         }
         return nil
     }
@@ -441,6 +537,15 @@ private struct TranscriptCommitter {
     /// 临时结果尾部被改写时不会重复提交，也不用像固定截尾那样等一整句才更新。
     mutating func feed(fullRaw: String) -> [Character] {
         let chars = VoiceTracker.normalizedCharacters(fullRaw)
+        // 第一帧没有上一帧可比，公共前缀长度必为 0 → 旧实现第一帧整段丢弃，
+        // 起步慢一拍。首次直接提交，后续才走公共前缀防抖。
+        if lastFull.isEmpty {
+            lastFull = chars
+            guard chars.count > submitted else { return [] }
+            let start = submitted
+            submitted = chars.count
+            return Array(chars[start...])
+        }
         let limit = min(lastFull.count, chars.count)
         var common = 0
         while common < limit, lastFull[common] == chars[common] { common += 1 }
@@ -599,4 +704,5 @@ struct VoiceTracker {
 
 private enum NewBackendError: Error {
     case unsupportedLocale
+    case noResult
 }
