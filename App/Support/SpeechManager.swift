@@ -397,11 +397,13 @@ struct VoiceTracker {
         guard !tail.isEmpty, !words.isEmpty else { return nil }
 
         let low = max(0, current - 12)
-        let high = min(words.count - 1, current + 60)
+        let high = min(words.count - 1, current + 15)
         guard low <= high else { return nil }
 
         var best: (index: Int, score: Int)?
         for end in low...high where Self.matches(words[end].word, tail[tail.count - 1]) {
+            // 防大跳：单次最多向前推进 10 个词，超出说明匹配漂到后面了，不认。
+            guard end <= current + 10 else { continue }
             let start = max(0, end - tail.count - 3)
             let score = Self.agreement(tail, Array(words[start...end].map(\.word)))
             let needed = end < current || end > current + 20
