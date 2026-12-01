@@ -124,21 +124,15 @@ struct PromptTextDisplay: View {
         }
     }
 
-    // MARK: - 开拍倒计时遮罩
+    // MARK: - 顶部状态胶囊 + 开拍倒计时大圈
 
     @ViewBuilder
     private var countdownOverlay: some View {
-        if let left = session.countdownLeft {
-            ZStack {
-                VStack(spacing: 16) {
-                    Text("双击可暂停提词")
-                        .font(.caption)
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.blue))
-                        .padding(.top, 12)
-                    Spacer()
+        ZStack {
+            VStack(spacing: 16) {
+                statusCapsule
+                Spacer()
+                if let left = session.countdownLeft {
                     Circle()
                         .fill(Color.blue)
                         .frame(width: 88, height: 88)
@@ -147,10 +141,31 @@ struct PromptTextDisplay: View {
                                 .font(.system(size: 40, weight: .bold))
                                 .foregroundColor(.white)
                         )
-                    Spacer()
                 }
+                Spacer()
             }
-            .allowsHitTesting(false)
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var statusCapsule: some View {
+        let text: String?
+        if session.countdownLeft != nil {
+            text = "双击可暂停提词"
+        } else if !viewModel.playing {
+            text = "双击恢复提示词"
+        } else {
+            text = nil
+        }
+        if let text {
+            Text(text)
+                .font(.caption)
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(Color.blue))
+                .padding(.top, 12)
         }
     }
 }
