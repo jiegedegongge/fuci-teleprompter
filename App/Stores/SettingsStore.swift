@@ -13,7 +13,7 @@ final class SettingsStore: ObservableObject {
         didSet { persist() }
     }
 
-    private let key = "fuci.settings.v1"
+    private static let key = "fuci.settings.v1"
 
     init() {
         settings = Self.load()
