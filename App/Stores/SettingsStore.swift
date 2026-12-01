@@ -48,7 +48,7 @@ final class SettingsStore: ObservableObject {
 
     private func persist() {
         if let data = try? JSONEncoder().encode(settings) {
-            UserDefaults.standard.set(data, forKey: key)
+            UserDefaults.standard.set(data, forKey: Self.key)
         }
     }
 }
