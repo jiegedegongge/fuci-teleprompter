@@ -148,17 +148,15 @@ struct PromptTextDisplay: View {
         .allowsHitTesting(false)
     }
 
+    private var statusCapsuleText: String? {
+        if session.countdownLeft != nil { return "双击可暂停提词" }
+        if !viewModel.playing { return "双击恢复提示词" }
+        return nil
+    }
+
     @ViewBuilder
     private var statusCapsule: some View {
-        let text: String?
-        if session.countdownLeft != nil {
-            text = "双击可暂停提词"
-        } else if !viewModel.playing {
-            text = "双击恢复提示词"
-        } else {
-            text = nil
-        }
-        if let text {
+        if let text = statusCapsuleText {
             Text(text)
                 .font(.caption)
                 .foregroundColor(.white)
