@@ -10,6 +10,7 @@ import Foundation
 import Speech
 import AVFoundation
 import Combine
+import NaturalLanguage
 
 @MainActor
 final class SpeechManager: ObservableObject {
@@ -39,8 +40,6 @@ final class SpeechManager: ObservableObject {
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    /// 新引擎后端（iOS 26+）；为 nil 时走老 SFSpeechRecognizer 兜底。
-    private var backend: SpeechBackend?
     private var tracker: VoiceTracker?
     private var contextualWords: [String] = []
     private var listeningSince: Date?
@@ -91,37 +90,14 @@ final class SpeechManager: ObservableObject {
         }
         guard current == generation else { return }
 
-        // 优先新引擎（iOS 26+ 本机新模型）；不可用或建链失败则回退老引擎。
-        var newBackend: SpeechBackend?
-        if #available(iOS 26.0, *) {
-            do {
-                let engine = try await ModernSpeechEngine(locale: Locale(identifier: "zh-CN"))
-                engine.onResult = { [weak self] text in
-                    Task { @MainActor in self?.heardText(text) }
-                }
-                newBackend = engine
-                engineLabel = "新引擎 · SpeechAnalyzer"
-            } catch {
-                newBackend = nil
-                engineLabel = "新引擎启动失败，已回退老引擎"
-                lastError = "新引擎：\(error.localizedDescription)"
-            }
-        } else {
-            engineLabel = "老引擎 · 系统版本不支持新引擎"
+        // 跟随路线：沿用 CueCard 真机验证过的本机 SFSpeech 识别 + 文稿词表约束。
+        guard let recognizer = Self.recognizer(for: scriptText) else {
+            status = .unavailable("本机语音识别不可用")
+            lastError = "本机语音识别不可用"
+            return
         }
-        guard current == generation else { return }
-        self.backend = newBackend
-        audioTarget.setBackend(newBackend)
-
-        if newBackend == nil {
-            guard let recognizer = Self.recognizer() else {
-                status = .unavailable("本机语音识别不可用")
-                lastError = "本机语音识别不可用"
-                return
-            }
-            self.recognizer = recognizer
-            if engineLabel == "未启动" { engineLabel = "老引擎 · SFSpeech" }
-        }
+        self.recognizer = recognizer
+        engineLabel = "老引擎 · SFSpeech 本机识别"
 
         do {
             try await microphone.start(into: audioTarget)
@@ -146,9 +122,7 @@ final class SpeechManager: ObservableObject {
         listeningSince = Date()
         lastError = nil
 
-        if newBackend == nil {
-            beginRecognition()
-        }
+        beginRecognition()
         await restartEngine()
     }
 
@@ -159,10 +133,7 @@ final class SpeechManager: ObservableObject {
         task = nil
         request?.endAudio()
         request = nil
-        backend?.stop()
-        backend = nil
-        audioTarget.setRequest(nil)
-        audioTarget.setBackend(nil)
+        audioTarget.set(nil)
         microphone.stop()
         if let configurationObserver {
             NotificationCenter.default.removeObserver(configurationObserver)
@@ -192,7 +163,7 @@ final class SpeechManager: ObservableObject {
         recognitionRequest.taskHint = .dictation
         recognitionRequest.contextualStrings = contextualWords
         self.request = recognitionRequest
-        audioTarget.setRequest(recognitionRequest)
+        audioTarget.set(recognitionRequest)
 
         task = recognizer.recognitionTask(with: recognitionRequest) { [weak self] result, error in
             Task { @MainActor in
@@ -221,35 +192,6 @@ final class SpeechManager: ObservableObject {
         self.tracker = tracker
     }
 
-    /// 新引擎回流的整段文本：切成词/字后交给同一套 VoiceTracker 对齐。
-    private func heardText(_ text: String) {
-        let tokens = Self.tokens(from: text)
-        guard !tokens.isEmpty else { return }
-        recognizedText = text
-        heard(tokens)
-    }
-
-    /// 按空白与标点切段；中文等无空格语言逐字展开，英文/数字整段保留。
-    private static func tokens(from text: String) -> [String] {
-        var result: [String] = []
-        for seg in text.split(whereSeparator: { $0.isWhitespace || $0.isPunctuation }) {
-            let s = String(seg)
-            if s.contains(where: isCJK) {
-                for ch in s where ch.isLetter || ch.isNumber { result.append(String(ch)) }
-            } else {
-                result.append(s)
-            }
-        }
-        return result
-    }
-
-    private static func isCJK(_ ch: Character) -> Bool {
-        guard let u = ch.unicodeScalars.first else { return false }
-        return (u.value >= 0x4E00 && u.value <= 0x9FFF)
-            || (u.value >= 0x3400 && u.value <= 0x4DBF)
-            || (u.value >= 0xF900 && u.value <= 0xFAFF)
-    }
-
     private func restartEngine() async {
         guard isListening else { return }
         let session = listeningSince
@@ -272,15 +214,39 @@ final class SpeechManager: ObservableObject {
         return await AVAudioApplication.requestRecordPermission()
     }
 
-    /// 优先简体中文本机识别，兜底英文。
-    private static func recognizer() -> SFSpeechRecognizer? {
-        let candidates = [Locale(identifier: "zh-CN"), Locale(identifier: "zh-Hans"), Locale(identifier: "en-US")]
-        for locale in candidates {
-            if let r = SFSpeechRecognizer(locale: locale), r.supportsOnDeviceRecognition {
-                return r
+    /// 按文稿语言与简繁文字选本机识别器：优先系统偏好语言和地区，避免简稿被繁体识别器带偏。
+    private static func recognizer(for text: String) -> SFSpeechRecognizer? {
+        let language = NLLanguageRecognizer.dominantLanguage(for: text).map { Locale.Language(identifier: $0.rawValue) }
+            ?? Locale.current.language
+        let script = writing(of: language)
+        let preferred = Locale.preferredLanguages.map { Locale.Language(identifier: $0) }
+        let region = Locale.current.region
+        func rank(_ locale: Locale) -> Int {
+            if let index = preferred.firstIndex(where: {
+                $0.languageCode == locale.language.languageCode && $0.region == locale.region
+            }) { return index }
+            let sameLanguage = locale.language.languageCode == language.languageCode
+            if sameLanguage && locale.region == region { return preferred.count }
+            return preferred.count + (sameLanguage ? 1 : 2)
+        }
+        let ordered = SFSpeechRecognizer.supportedLocales()
+            .filter { writing(of: $0.language) == script }
+            .map { (locale: $0, rank: rank($0)) }
+            .sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.locale.identifier < $1.locale.identifier }
+        for (locale, _) in ordered {
+            if let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition {
+                return recognizer
             }
         }
-        return SFSpeechRecognizer()
+        return nil
+    }
+
+    /// 语言对应的文字体系，如 zh-Hans；粤语/吴语按中文计。
+    private static func writing(of language: Locale.Language) -> String {
+        let full = Locale.Language(identifier: language.maximalIdentifier)
+        var code = full.languageCode?.identifier ?? ""
+        if code == "yue" || code == "wuu" { code = "zh" }
+        return "\(code)-\(full.script?.identifier ?? "")"
     }
 }
 
@@ -331,23 +297,17 @@ private final class Microphone: @unchecked Sendable {
     }
 }
 
-/// 主线程设置后端，音频线程读取。
+/// 主线程设置 request，音频线程读取。
 private final class AudioTarget: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var backend: SpeechBackend?
 
-    func setRequest(_ request: SFSpeechAudioBufferRecognitionRequest?) {
+    func set(_ request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.withLock { self.request = request }
-    }
-
-    func setBackend(_ backend: SpeechBackend?) {
-        lock.withLock { self.backend = backend }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.withLock { request }?.append(buffer)
-        lock.withLock { backend }?.append(buffer)
     }
 }
 
@@ -397,13 +357,11 @@ struct VoiceTracker {
         guard !tail.isEmpty, !words.isEmpty else { return nil }
 
         let low = max(0, current - 12)
-        let high = min(words.count - 1, current + 15)
+        let high = min(words.count - 1, current + 60)
         guard low <= high else { return nil }
 
         var best: (index: Int, score: Int)?
         for end in low...high where Self.matches(words[end].word, tail[tail.count - 1]) {
-            // 防大跳：单次最多向前推进 10 个词，超出说明匹配漂到后面了，不认。
-            guard end <= current + 10 else { continue }
             let start = max(0, end - tail.count - 3)
             let score = Self.agreement(tail, Array(words[start...end].map(\.word)))
             let needed = end < current || end > current + 20
