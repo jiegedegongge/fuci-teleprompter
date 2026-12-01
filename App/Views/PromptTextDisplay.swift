@@ -82,7 +82,8 @@ struct PromptTextDisplay: View {
         var seen = 0
         for ch in line {
             var a = AttributedString(String(ch))
-            if ch.isWhitespace {
+            if !ch.isSpokenChar {
+                // 标点 / 空白：不参与变灰计数，保持原色
                 a.foregroundColor = base
             } else if seen < read {
                 a.foregroundColor = gray

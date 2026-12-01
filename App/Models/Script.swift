@@ -67,3 +67,16 @@ struct Script: Identifiable, Codable, Equatable {
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+
+extension Character {
+    /// 是否为需要朗读 / 计入进度与变灰的字符。
+    /// 空白、换行、中英文标点及 Markdown 标记符号一律不计入。
+    var isSpokenChar: Bool {
+        if self.isWhitespace || self.isNewline { return false }
+        let punctuation: Set<Character> = Set(
+            "，。、：；？！“”‘’（）【】《》〈〉—…·～·" +
+            ",.!?;:'\"()[]{}<>-/#*_~|`"
+        )
+        return !punctuation.contains(self)
+    }
+}

@@ -52,7 +52,7 @@ final class PromptViewModel: ObservableObject {
         lineStart = []
         for line in lines {
             lineStart.append(flat.count)
-            flat.append(contentsOf: line.filter { !$0.isWhitespace })
+            flat.append(contentsOf: line.filter { $0.isSpokenChar })
         }
     }
 
@@ -179,7 +179,7 @@ final class PromptViewModel: ObservableObject {
     // MARK: - 跟读对齐
     func followUpdate(recognized: String) {
         guard mode == .follow, playing else { return }
-        let target = Script.stripMarkdown(recognized).filter { !$0.isWhitespace }
+        let target = Script.stripMarkdown(recognized).filter { $0.isSpokenChar }
         guard !target.isEmpty else { return }
         let chars = Array(target)
         match = 0
