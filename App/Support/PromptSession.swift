@@ -85,12 +85,19 @@ final class PromptSession: ObservableObject {
                 }
             }
             .store(in: &bag)
+        speech.$statusLineOverride
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshSpeechStatus() }.store(in: &bag)
     }
 
     private func refreshSpeechStatus() {
         guard settings.mode == .follow, let speech else { speechStatusLine = nil; return }
         if let err = speech.lastError, !err.isEmpty {
             speechStatusLine = "语音异常：\(err)"
+            return
+        }
+        if let note = speech.statusLineOverride, !note.isEmpty {
+            speechStatusLine = note
             return
         }
         switch speech.status {

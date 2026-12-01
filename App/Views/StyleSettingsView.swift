@@ -110,7 +110,7 @@ struct StyleSettingsView: View {
                         )).labelsHidden()
                     }
                     if #available(iOS 26.0, *) {
-                        labeled("试用新引擎", detail: "默认关闭。新引擎收不到声音会自动切回本机识别。") {
+                        labeled("试用新引擎", detail: "更准，但需要模型就绪；失败会自动切回本机识别。") {
                             Toggle("", isOn: $speech.preferNewEngine).labelsHidden()
                         }
                     }

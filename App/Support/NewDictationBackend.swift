@@ -129,13 +129,20 @@ final class NewDictationBackend: @unchecked Sendable, SpeechBackend {
 
     func stop() {
         lock.withLock { stopped = true }
-        collectTask?.cancel()
+        // 正常收尾：先结束输入流让 analyzer 看到 EOF，再正常 finalize；
+        // 直接 cancelAndFinishNow 会让结果流抛 unknown context / 中断错误。
+        inputBuilder.finish()
+        let task = collectTask
+        Task {
+            await analyzer.finalizeAndFinishThroughEndOfInput()
+            // 等结果消费者把尾部收完再取消，避免丢最后一句话。
+            await task?.value
+            await analyzer.cancelAndFinishNow()
+        }
         collectTask = nil
         resultsLock.lock()
         finalByStart.removeAll()
         volatileByStart.removeAll()
         resultsLock.unlock()
-        inputBuilder.finish()
-        Task { await analyzer.cancelAndFinishNow() }
     }
 }

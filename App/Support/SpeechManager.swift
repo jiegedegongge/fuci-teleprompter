@@ -36,8 +36,7 @@ final class SpeechManager: ObservableObject {
     @Published var lastError: String?
     @Published private(set) var engineLabel: String = "未启动"
 
-    /// 是否优先尝试 iOS 26 新引擎。默认关闭：新引擎需要模型资源就绪，
-    /// 在部分设备上会静默收不到音频，导致「说话没反应」。老引擎更稳。
+    /// 是否优先使用 iOS 26 新引擎（SpeechAnalyzer + DictationTranscriber）。
     @Published var preferNewEngine: Bool = UserDefaults.standard.bool(forKey: "fuci.preferNewEngine") {
         didSet { UserDefaults.standard.set(preferNewEngine, forKey: "fuci.preferNewEngine") }
     }
@@ -50,6 +49,8 @@ final class SpeechManager: ObservableObject {
     @Published private(set) var lastHeardText: String = ""
     /// 诊断用：识别回调次数。0 表示音频或识别任务根本没跑起来。
     @Published private(set) var heardCallbackCount: Int = 0
+    /// 新引擎静默回落时的友好提示（不进 lastError，避免红色报错块）。
+    @Published private(set) var statusLineOverride: String? = nil
 
     var statusText: String {
         switch status {
@@ -107,6 +108,7 @@ final class SpeechManager: ObservableObject {
         generation += 1
         let current = generation
         heardCallbackCount = 0
+        statusLineOverride = nil
 
         // 每次启动都重建对齐器（否则同一文稿第二次播放会从上次的游标继续）；
         // 再从当前阅读行接续一次，用于暂停后恢复。
@@ -187,14 +189,32 @@ final class SpeechManager: ObservableObject {
         await restartEngine()
     }
 
-    /// 新引擎看门狗：8 秒内一个识别回调都没有，判定为静默失败，自动切回老引擎。
+    /// 新引擎看门狗：8 秒内一个识别回调都没有，静默切回老引擎，不弹红色报错。
     private func scheduleSilenceWatchdog(current: Int) {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard self.isListening, current == self.generation, self.heardCallbackCount == 0 else { return }
-            self.lastError = "新引擎 8 秒没有收到识别结果，已自动切回本机识别"
-            self.handleNewBackendFailure(NewBackendError.noResult)
+            self.silentFallbackToOldEngine(reason: "新引擎暂无结果，已自动改用本机识别")
         }
+    }
+
+    /// 新引擎失败时统一静默回落：只在状态栏给一句提示，不打断跟读、不显示红色错误。
+    private func silentFallbackToOldEngine(reason: String) {
+        guard isListening else { return }
+        altBackend?.stop()
+        altBackend = nil
+        audioTarget.setAlt(nil)
+        committer.reset()
+        guard let recognizer = Self.recognizer(for: scriptText) else {
+            stop()
+            status = .unavailable("本机语音识别不可用")
+            return
+        }
+        self.recognizer = recognizer
+        engineLabel = "本机识别（新引擎已自动回落）"
+        lastError = nil
+        statusLineOverride = reason
+        beginRecognition()
     }
 
     func stop() {
@@ -292,12 +312,11 @@ final class SpeechManager: ObservableObject {
         }
     }
 
-    /// 把识别文本转成朗读字符增量，交给对齐器。
+    /// 把识别器回流的累积全文直接交给对齐器即时定位。
+    /// 不再拆增量、不再攒字、不再等公共前缀确认——每帧都推进，跟手不滞后。
     private func feedTranscript(fullText: String) {
-        guard !fullText.isEmpty else { return }
-        let delta = committer.feed(fullRaw: fullText)
-        guard !delta.isEmpty, var tracker else { return }
-        let index = tracker.consume(delta)
+        guard !fullText.isEmpty, var tracker else { return }
+        let index = tracker.follow(fullText: fullText)
         self.tracker = tracker
         if let index { onProgress?(Double(index)) }
     }
@@ -312,21 +331,11 @@ final class SpeechManager: ObservableObject {
         if !stable.isEmpty { feedTranscript(fullText: stable) }
     }
 
-    /// 新管道出错：自动回落老引擎，不让悬浮跟读停摆。
+    /// 新管道出错：静默回落老引擎。日志里保留原始错误供排查，界面不弹红色报错。
     private func handleNewBackendFailure(_ error: Error) {
-        guard isListening else { return }
-        lastError = "新识别引擎中断，已切回本机识别：\(error.localizedDescription)"
-        altBackend = nil
-        audioTarget.setAlt(nil)
-        committer.reset()
-        guard let recognizer = Self.recognizer(for: scriptText) else {
-            stop()
-            status = .unavailable("本机语音识别不可用")
-            return
-        }
-        self.recognizer = recognizer
-        engineLabel = "老引擎 · 新引擎中断后自动兜底"
-        beginRecognition()
+        let detail = error.localizedDescription
+        NSLog("[浮词] 新引擎失败，回落本机识别：%@", detail)
+        silentFallbackToOldEngine(reason: "新引擎暂不可用，已自动改用本机识别")
     }
 
     @available(iOS 26.0, *)
@@ -335,39 +344,67 @@ final class SpeechManager: ObservableObject {
         onUpdate: @escaping (String, String) -> Void,
         onFailure: @escaping (Error) -> Void
     ) async throws -> SpeechBackend {
-        // 同样锁中文，不用 Locale.current（外文系统会拿到外文转写器）。
-        // 两个 async 属性先分别 await 成局部变量，不能放进 ?? 的自动闭包里。
+        // 严格按 Apple 官方顺序，缺一步都会静默无结果或抛 unknown context：
+        // 设备支持 → 中文 locale → 模型资产就绪 → 兼容格式 → prepareToAnalyze → setContext → start。
+        guard DictationTranscriber.isAvailable else {
+            throw NewBackendError.deviceUnavailable
+        }
+        // 锁中文：不用 Locale.current（外文系统会拿到外文转写器）。
         let zh = Locale(identifier: "zh-CN")
         let equivalent = await DictationTranscriber.supportedLocale(equivalentTo: zh)
         let allLocales = await DictationTranscriber.supportedLocales
         let locale = equivalent
             ?? allLocales.first { $0.language.languageCode?.identifier.lowercased() == "zh" }
         guard let locale else { throw NewBackendError.unsupportedLocale }
-        let transcriber = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
 
-        let context = AnalysisContext()
-        context.contextualStrings = [.general: words]
-        do {
-            try await analyzer.setContext(context)
-        } catch {
-            // 词表约束挂不上不致命
+        let transcriber = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
+
+        // 模型资产可能还没装好：先请求安装并等就绪，否则 8 秒内一个回调都没有。
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try await request.downloadAndInstall()
+        }
+        try Task.checkCancellation()
+        guard await AssetInventory.status(forModules: [transcriber]) == .installed else {
+            throw NewBackendError.assetsNotInstalled
+        }
+
+        // 用麦克风实际格式作为参考，避免格式不匹配导致喂进去的音频被静默丢弃。
+        let natural = Self.currentInputFormat()
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(
+            compatibleWith: [transcriber], considering: natural
+        ) else { throw NewBackendError.noCompatibleFormat }
+
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        // 预热：这是首个结果迟迟不来的关键，prepare 之后再 start。
+        try await analyzer.prepareToAnalyze(in: format)
+
+        // 词表：官方写法是按下标赋值；整体替换字典会触发 unknown context。
+        if !words.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = Array(words.prefix(100))
+            try? await analyzer.setContext(context)
         }
 
         let (stream, builder) = AsyncStream<AnalyzerInput>.makeStream()
         try await analyzer.start(inputSequence: stream)
-        let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
 
         let backend = NewDictationBackend(
             transcriber: transcriber,
             analyzer: analyzer,
             inputBuilder: builder,
-            targetFormat: targetFormat
+            targetFormat: format
         )
         backend.onUpdate = onUpdate
         backend.onFailure = onFailure
         backend.startCollecting()
         return backend
+    }
+
+    /// 麦克风输入节点的实际格式（新引擎选兼容格式时用），拿不到就返回 nil。
+    nonisolated private static func currentInputFormat() -> AVAudioFormat? {
+        let input = AVAudioEngine().inputNode
+        let f = input.outputFormat(forBus: 0)
+        return f.sampleRate > 0 && f.channelCount > 0 ? f : nil
     }
 
     private func restartEngine() async {
@@ -547,6 +584,10 @@ struct VoiceTracker {
     private let spoken: [Character]
     private var cursor = 0
     private var pending: [Character] = []
+    /// 已经从识别流里消费到第几个字（跟读主路径用）
+    private var consumed = 0
+    /// 连续几帧在文稿里找不到当前识别字
+    private var stuck = 0
     private var pinyinCache: [Character: String] = [:]
 
     init(text: String) {
@@ -560,12 +601,65 @@ struct VoiceTracker {
 
     mutating func reset() {
         cursor = 0
+        consumed = 0
         pending.removeAll()
     }
 
     mutating func seek(to index: Int) {
         cursor = min(max(index, 0), spoken.count)
+        consumed = 0
         pending.removeAll()
+    }
+
+    /// 跟读主路径：识别器每帧回流的都是「从本次识别开始到现在的整段文本」。
+    /// 用这段文本的第 consumed 个字去文稿里逐字找位置，找到就立刻推进游标，
+    /// 不再攒字、不再等公共前缀确认——所以识别到哪，灰字就跟到哪。
+    ///
+    /// - 末尾 1 字留给下一帧确认，避免临时结果改写造成误推进；
+    /// - 同音字容错；文稿里跳过少量字（漏读）也能对上；
+    /// - 连续 3 帧找不到就当识别错字跳过，防止卡住整条流；
+    /// - cursor 单调递增，变灰绝不倒退。
+    mutating func follow(fullText: String) -> Int? {
+        let heard = VoiceTracker.normalizedCharacters(fullText)
+        guard !heard.isEmpty, !spoken.isEmpty else { return nil }
+        // 识别任务重建后全文会变短，消费指针回退；但变灰位置 cursor 单调不倒退。
+        if consumed > heard.count { consumed = heard.count }
+        let confirmed = max(0, heard.count - 1)
+        var moved = false
+        var steps = 0
+        while consumed < confirmed, steps < 80 {
+            steps += 1
+            let h = heard[consumed]
+            var found: Int? = nil
+            if cursor < spoken.count, same(h, spoken[cursor]) {
+                found = cursor
+            } else {
+                let upper = min(spoken.count, cursor + 14)
+                if cursor + 1 < upper {
+                    for p in (cursor + 1)..<upper where same(h, spoken[p]) {
+                        found = p
+                        break
+                    }
+                }
+            }
+            if let p = found {
+                cursor = p + 1
+                consumed += 1
+                stuck = 0
+                moved = true
+            } else {
+                stuck += 1
+                if stuck >= 3 {
+                    // 识别错字/漏字，跳过后继续，避免一个错字卡死整条流。
+                    consumed += 1
+                    stuck = 0
+                    moved = true
+                } else {
+                    break
+                }
+            }
+        }
+        return moved ? cursor : nil
     }
 
     /// 提交新说出口的字；仅在位置前进时返回新的朗读字符下标。
@@ -686,6 +780,9 @@ struct VoiceTracker {
 }
 
 private enum NewBackendError: Error {
+    case deviceUnavailable
     case unsupportedLocale
+    case assetsNotInstalled
+    case noCompatibleFormat
     case noResult
 }
