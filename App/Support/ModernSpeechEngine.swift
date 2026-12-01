@@ -1,6 +1,6 @@
 //
 //  ModernSpeechEngine.swift
-//  iOS 27+ 新本机识别引擎（SpeechAnalyzer + SpeechTranscriber）封装。
+//  iOS 26+ 新本机识别引擎（SpeechAnalyzer + SpeechTranscriber）封装。
 //  由 SpeechManager 在系统版本与模型资产可用时优先选用；不可用自动回退老 SFSpeechRecognizer。
 //  识别全程本机完成，不联网、不录音保存。
 //
@@ -15,13 +15,13 @@ protocol SpeechBackend: AnyObject {
     func stop()
 }
 
-@available(iOS 27.0, *)
+@available(iOS 26.0, *)
 enum ModernSpeechError: Error {
     case localeUnsupported
     case engineUnavailable
 }
 
-@available(iOS 27.0, *)
+@available(iOS 26.0, *)
 final class ModernSpeechEngine: SpeechBackend {
 
     /// 当前设备是否具备新引擎条件（硬件 + 已安装模型族）。
@@ -31,7 +31,8 @@ final class ModernSpeechEngine: SpeechBackend {
 
     private let transcriber: SpeechTranscriber
     private let analyzer: SpeechAnalyzer
-    private let converter: AnalyzerInputConverter
+    private let targetFormat: AVAudioFormat?
+    private var avConverter: AVAudioConverter?
     private let inputBuilder: AsyncStream<AnalyzerInput>.Continuation
     private let resultTask: Task<Void, Never>?
     private let analyzeTask: Task<Void, Never>?
@@ -54,7 +55,7 @@ final class ModernSpeechEngine: SpeechBackend {
 
         self.transcriber = transcriber
         self.analyzer = SpeechAnalyzer(modules: [transcriber])
-        self.converter = try await AnalyzerInputConverter.converter(compatibleWith: [transcriber])
+        self.targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
 
         let (sequence, builder) = AsyncStream.makeStream(of: AnalyzerInput.self)
         self.inputBuilder = builder
@@ -84,14 +85,32 @@ final class ModernSpeechEngine: SpeechBackend {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        do {
-            let inputs = try converter.convert(buffer, at: nil)
-            for input in inputs {
-                inputBuilder.yield(input)
-            }
-        } catch {
-            // 单个分片转换失败直接丢弃，不打断后续音频。
+        let ready: AVAudioPCMBuffer
+        if let format = targetFormat, !buffer.format.isEqual(format) {
+            ready = convert(buffer, to: format) ?? buffer
+        } else {
+            ready = buffer
         }
+        inputBuilder.yield(AnalyzerInput(buffer: ready))
+    }
+
+    /// 把麦克风原始缓冲转成引擎兼容格式；转换失败则回退原始缓冲。
+    private func convert(_ buffer: AVAudioPCMBuffer, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        if avConverter == nil || avConverter?.inputFormat != buffer.format {
+            avConverter = AVAudioConverter(from: buffer.format, to: format)
+        }
+        guard let converter = avConverter else { return nil }
+
+        let ratio = format.sampleRate / max(1, buffer.format.sampleRate)
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+
+        var conversionError: NSError?
+        converter.convert(to: out, error: &conversionError) { status in
+            status.pointee = .haveData
+            return buffer
+        }
+        return out.frameLength > 0 ? out : nil
     }
 
     func stop() {

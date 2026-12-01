@@ -37,7 +37,7 @@ final class SpeechManager: ObservableObject {
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
-    /// 新引擎后端（iOS 27+）；为 nil 时走老 SFSpeechRecognizer 兜底。
+    /// 新引擎后端（iOS 26+）；为 nil 时走老 SFSpeechRecognizer 兜底。
     private var backend: SpeechBackend?
     private var tracker: VoiceTracker?
     private var contextualWords: [String] = []
@@ -89,9 +89,9 @@ final class SpeechManager: ObservableObject {
         }
         guard current == generation else { return }
 
-        // 优先新引擎（iOS 27+ 本机新模型）；不可用或建链失败则回退老引擎。
+        // 优先新引擎（iOS 26+ 本机新模型）；不可用或建链失败则回退老引擎。
         var newBackend: SpeechBackend?
-        if #available(iOS 27.0, *) {
+        if #available(iOS 26.0, *) {
             do {
                 let engine = try await ModernSpeechEngine(locale: Locale(identifier: "zh-CN"))
                 engine.onResult = { [weak self] text in
