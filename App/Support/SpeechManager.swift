@@ -336,9 +336,12 @@ final class SpeechManager: ObservableObject {
         onFailure: @escaping (Error) -> Void
     ) async throws -> SpeechBackend {
         // 同样锁中文，不用 Locale.current（外文系统会拿到外文转写器）。
+        // 两个 async 属性先分别 await 成局部变量，不能放进 ?? 的自动闭包里。
         let zh = Locale(identifier: "zh-CN")
-        let locale = await DictationTranscriber.supportedLocale(equivalentTo: zh)
-            ?? DictationTranscriber.supportedLocales.first { $0.language.languageCode?.identifier.lowercased() == "zh" }
+        let equivalent = await DictationTranscriber.supportedLocale(equivalentTo: zh)
+        let allLocales = await DictationTranscriber.supportedLocales
+        let locale = equivalent
+            ?? allLocales.first { $0.language.languageCode?.identifier.lowercased() == "zh" }
         guard let locale else { throw NewBackendError.unsupportedLocale }
         let transcriber = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
