@@ -34,8 +34,8 @@ final class ModernSpeechEngine: SpeechBackend {
     private let targetFormat: AVAudioFormat?
     private var avConverter: AVAudioConverter?
     private let inputBuilder: AsyncStream<AnalyzerInput>.Continuation
-    private let resultTask: Task<Void, Never>?
-    private let analyzeTask: Task<Void, Never>?
+    private var resultTask: Task<Void, Never>? = nil
+    private var analyzeTask: Task<Void, Never>? = nil
 
     /// 每段识别文本回流（已归一为纯字符串）。回调不在主线程，调用方自行切回。
     var onResult: (@Sendable (String) -> Void)?
