@@ -7,6 +7,7 @@ import SwiftUI
 
 struct StyleSettingsView: View {
     @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var speech: SpeechManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
@@ -107,6 +108,9 @@ struct StyleSettingsView: View {
                             .font(.subheadline)
                             .foregroundStyle(AppColors.textPrimary(for: colorScheme))
                         Text("构建时间 \(BuildInfo.buildDate)")
+                            .font(.footnote)
+                            .foregroundStyle(AppColors.textSecondary(for: colorScheme))
+                        Text("识别引擎 \(speech.engineLabel)")
                             .font(.footnote)
                             .foregroundStyle(AppColors.textSecondary(for: colorScheme))
                     }

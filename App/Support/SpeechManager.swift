@@ -27,6 +27,8 @@ final class SpeechManager: ObservableObject {
     @Published var authorization: SFSpeechRecognizerAuthorizationStatus = .notDetermined
     @Published var micAuthorized: Bool = false
     @Published var lastError: String?
+    /// 当前实际使用的识别引擎（用于真机诊断：新引擎 / 老引擎兜底 / 失败原因）。
+    @Published private(set) var engineLabel: String = "未启动"
 
     /// 语音已读到文稿的哪个字符位置（0..<字符数）。
     var onProgress: ((Double) -> Void)?
@@ -98,9 +100,14 @@ final class SpeechManager: ObservableObject {
                     Task { @MainActor in self?.heardText(text) }
                 }
                 newBackend = engine
+                engineLabel = "新引擎 · SpeechAnalyzer"
             } catch {
                 newBackend = nil
+                engineLabel = "新引擎启动失败，已回退老引擎"
+                lastError = "新引擎：\(error.localizedDescription)"
             }
+        } else {
+            engineLabel = "老引擎 · 系统版本不支持新引擎"
         }
         guard current == generation else { return }
         self.backend = newBackend
@@ -113,6 +120,7 @@ final class SpeechManager: ObservableObject {
                 return
             }
             self.recognizer = recognizer
+            if engineLabel == "未启动" { engineLabel = "老引擎 · SFSpeech" }
         }
 
         do {
@@ -162,6 +170,7 @@ final class SpeechManager: ObservableObject {
         configurationObserver = nil
         if isListening { status = .idle }
         isListening = false
+        engineLabel = "未启动"
     }
 
     /// 回到文稿开头：下次匹配从开头找。

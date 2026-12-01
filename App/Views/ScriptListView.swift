@@ -74,6 +74,7 @@ struct ScriptListView: View {
             .sheet(isPresented: $showSettings) {
                 StyleSettingsView()
                     .environmentObject(settings)
+                    .environmentObject(speech)
             }
             .alert("删除这篇稿件？", isPresented: .init(
                 get: { deleteTarget != nil },
