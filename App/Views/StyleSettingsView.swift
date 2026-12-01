@@ -100,6 +100,18 @@ struct StyleSettingsView: View {
                         }
                     }
                 }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("浮词 \(BuildInfo.shortVersion) (Build \(BuildInfo.build)) · \(BuildInfo.commit)")
+                            .font(.subheadline)
+                            .foregroundStyle(AppColors.textPrimary(for: colorScheme))
+                        Text("构建时间 \(BuildInfo.buildDate)")
+                            .font(.footnote)
+                            .foregroundStyle(AppColors.textSecondary(for: colorScheme))
+                    }
+                    .padding(.vertical, 4)
+                }
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
@@ -130,9 +142,7 @@ struct StyleSettingsView: View {
 
     private func schemeSwatch(_ scheme: PromptScheme) -> some View {
         Button {
-            var updated = settings.settings
-            updated.scheme = scheme
-            settings.settings = updated
+            settings.settings.scheme = scheme
         } label: {
             VStack(spacing: 6) {
                 Text("浮词")
@@ -149,5 +159,6 @@ struct StyleSettingsView: View {
                     .stroke(s.scheme == scheme ? AppColors.green(for: colorScheme) : Color.clear, lineWidth: 2)
             )
         }
+        .buttonStyle(.plain)
     }
 }

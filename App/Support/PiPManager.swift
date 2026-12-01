@@ -77,6 +77,7 @@ final class PiPManager: NSObject, ObservableObject {
 
         let display = PromptTextDisplay(
             viewModel: session.viewModel,
+            session: session,
             settings: session.settings,
             fontSize: session.fontSize
         )

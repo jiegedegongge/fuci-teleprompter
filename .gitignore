@@ -4,3 +4,6 @@ DerivedData/
 *.xcarchive/
 .DS_Store
 *.ipa
+dist/
+Payload/
+build-log*.txt

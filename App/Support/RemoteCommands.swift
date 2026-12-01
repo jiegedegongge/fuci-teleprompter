@@ -36,7 +36,7 @@ struct RemoteCommands {
         center.nextTrackCommand.addTarget { _ in forward(); return .success }
 
         var info: [String: Any] = [:]
-        info[MPMediaItemPropertyTitle] = "浮词提词"
+        info[MPMediaItemPropertyTitle] = "浮词"
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 

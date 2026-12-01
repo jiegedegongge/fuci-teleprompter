@@ -15,6 +15,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 注入版本信息（提交短号 / 构建时间）
+        run: |
+          set -euo pipefail
+          SHA="${GITHUB_SHA:0:7}"
+          DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          cat > App/Support/BuildInfo.swift <<SWIFT
+          import Foundation
+
+          enum BuildInfo {
+              static var shortVersion: String {
+                  Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+              }
+              static var build: String {
+                  Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+              }
+              static let commit: String = "$SHA"
+              static let buildDate: String = "$DATE"
+          }
+          SWIFT
+          cat App/Support/BuildInfo.swift
+
       - name: 选择 Xcode 26
         run: |
           set -euo pipefail

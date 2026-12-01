@@ -20,6 +20,8 @@ final class PromptViewModel: ObservableObject {
     private var lineStart: [Int] = []
     private var flat: [Character] = []
     private var match: Int = 0
+    /// 当前已读到的文稿字符偏移（去空白后的 flat 索引），供逐字变灰使用。
+    private(set) var currentCharIndex: Int = 0
     private var timer: Timer?
     private var lastTick: Date?
 
@@ -71,6 +73,7 @@ final class PromptViewModel: ObservableObject {
 
     func restart() {
         currentLine = 0
+        currentCharIndex = 0
         progress = 0
         elapsed = 0
         pause()
@@ -90,8 +93,9 @@ final class PromptViewModel: ObservableObject {
     func forwardLines(_ n: Int) { goLine(currentLine + n) }
 
     private func updateProgressFromLine() {
-        guard !flat.isEmpty else { progress = 0; return }
+        guard !flat.isEmpty else { progress = 0; currentCharIndex = 0; return }
         let start = lineStart.indices.contains(currentLine) ? lineStart[currentLine] : 0
+        currentCharIndex = start
         progress = Double(start) / Double(flat.count)
     }
 
@@ -101,6 +105,7 @@ final class PromptViewModel: ObservableObject {
         let clamped = min(max(value, 0), 1)
         progress = clamped
         let char = Int((clamped * Double(flat.count)).rounded())
+        currentCharIndex = char
         var line = 0
         for (i, start) in lineStart.enumerated() {
             if char >= start { line = i }
@@ -116,9 +121,16 @@ final class PromptViewModel: ObservableObject {
 
     /// 当前朗读位置的字符偏移（供语音跟随从手动拖动处接续）
     var currentCharacter: Double {
-        guard !flat.isEmpty else { return 0 }
-        let start = lineStart.indices.contains(currentLine) ? lineStart[currentLine] : 0
-        return Double(start)
+        Double(currentCharIndex)
+    }
+
+    /// 当前行内已读到第几个非空白字符（逐字变灰用）。
+    var currentLineReadCount: Int {
+        guard lines.indices.contains(currentLine) else { return 0 }
+        let start = lineStart[currentLine]
+        let nextStart = currentLine + 1 < lineStart.count ? lineStart[currentLine + 1] : flat.count
+        let inLine = currentCharIndex - start
+        return min(max(inLine, 0), max(nextStart - start, 0))
     }
 
     // MARK: - 匀速滚动
@@ -153,6 +165,7 @@ final class PromptViewModel: ObservableObject {
     private func applyCharPosition(_ charIndex: Int) {
         guard !flat.isEmpty else { return }
         let clamped = min(max(charIndex, 0), flat.count)
+        currentCharIndex = clamped
         progress = Double(clamped) / Double(flat.count)
         // 反推行号
         var line = 0
