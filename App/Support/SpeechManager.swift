@@ -335,9 +335,11 @@ final class SpeechManager: ObservableObject {
         onUpdate: @escaping (String, String) -> Void,
         onFailure: @escaping (Error) -> Void
     ) async throws -> SpeechBackend {
-        guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale.current) else {
-            throw NewBackendError.unsupportedLocale
-        }
+        // 同样锁中文，不用 Locale.current（外文系统会拿到外文转写器）。
+        let zh = Locale(identifier: "zh-CN")
+        let locale = await DictationTranscriber.supportedLocale(equivalentTo: zh)
+            ?? DictationTranscriber.supportedLocales.first { $0.language.languageCode?.identifier.lowercased() == "zh" }
+        guard let locale else { throw NewBackendError.unsupportedLocale }
         let transcriber = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
 
@@ -388,58 +390,36 @@ final class SpeechManager: ObservableObject {
     }
 
     private static func recognizer(for text: String) -> SFSpeechRecognizer? {
-        // 语种选择：先跟系统首选语言（中文设备必拿中文识别器）。
-        // 旧实现用 NLLanguageRecognizer 猜台本语种，中英混排会被猜成英文，
-        // 于是拿英文识别器听中文 → 完全识别不到，用户感觉「它听不着我说话」。
+        // 台本以中文为主，语种锁死中文：不用 NLLanguageRecognizer 猜测
+        // （混排文本会被猜成英文），也不按系统语言切英文识别器。
+        // 偶发的外文词由中文识别器配合台本词表处理。
         let supported = SFSpeechRecognizer.supportedLocales()
-        let preferredTags = Locale.preferredLanguages
-        let dominant = NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue ?? ""
-
-        func candidates(for tag: String) -> [String] {
-            let l = Locale.Language(identifier: tag)
-            let code = l.languageCode?.identifier ?? ""
-            let region = l.region?.identifier
-            var out: [String] = []
-            if !code.isEmpty {
-                if let region { out.append("\(code)-\(region)") }
-                out.append(code)
-                if code == "zh" { out += ["zh-CN", "zh-Hans-CN", "zh-Hans"] }
-            }
-            return out
-        }
-
-        // 只有「几乎没有汉字、几乎全是字母」的纯外文台本才以识别出的语种优先。
-        let han = text.unicodeScalars.filter {
-            (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
-        }.count
-        let latin = text.unicodeScalars.filter { $0.properties.isAlphabetic }.count
-        let scriptDominant = (han < 8 && latin > han * 3) ? dominant : ""
-
-        var wanted: [String] = []
-        for tag in [scriptDominant, preferredTags.first ?? "", dominant, "zh-CN", "en-US"] {
-            guard !tag.isEmpty else { continue }
-            for id in candidates(for: tag) where !wanted.contains(id) { wanted.append(id) }
-        }
+        // 候选只列中文简体；按顺序命中即可。
+        let wanted = ["zh-CN", "zh-Hans-CN", "zh-Hans", "zh-HK", "zh-TW"]
 
         func match(_ id: String) -> SFSpeechRecognizer? {
             if let exact = supported.first(where: { $0.identifier.lowercased() == id.lowercased() }) {
                 return SFSpeechRecognizer(locale: exact)
             }
-            let code = Locale.Language(identifier: id).languageCode?.identifier ?? ""
-            if let any = supported.first(where: {
-                $0.language.languageCode?.identifier.lowercased() == code.lowercased()
-            }) {
-                return SFSpeechRecognizer(locale: any)
-            }
             return nil
         }
+        // 任何中文 locale（含 zh-* 变体）都作为最后兜底，但绝不含英文。
+        let chineseFallback = supported.filter {
+            $0.language.languageCode?.identifier.lowercased() == "zh"
+        }
 
-        // 先挑支持本机识别的（离线可用），没有再退到任意可用识别器。
+        // 先挑支持本机识别的中文识别器（离线可用），再退到任意可用中文识别器。
         for id in wanted {
             if let r = match(id), r.supportsOnDeviceRecognition { return r }
         }
+        for locale in chineseFallback {
+            if let r = SFSpeechRecognizer(locale: locale), r.supportsOnDeviceRecognition { return r }
+        }
         for id in wanted {
             if let r = match(id), r.isAvailable { return r }
+        }
+        for locale in chineseFallback {
+            if let r = SFSpeechRecognizer(locale: locale), r.isAvailable { return r }
         }
         return nil
     }
