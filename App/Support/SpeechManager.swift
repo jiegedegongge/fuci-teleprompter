@@ -130,7 +130,7 @@ final class SpeechManager: ObservableObject {
         // 表现为「说话没反应」，且界面没有任何提示。
         if #available(iOS 26.0, *), preferNewEngine {
             do {
-                let backend = try await Self.makeNewBackend(
+                let backend = try await self.makeNewBackend(
                     words: contextualWords,
                     onUpdate: { [weak self] stable, preview in
                         Task { @MainActor in self?.heardStable(stable, preview: preview) }
@@ -144,8 +144,11 @@ final class SpeechManager: ObservableObject {
                 engineLabel = "新引擎 · Dictation 听写"
                 useNew = true
             } catch {
+                // 新引擎初始化失败：静默回落老引擎，不弹红错、不打断跟读。
+                NSLog("[浮词] 新引擎初始化失败，回落本机识别：%@", error.localizedDescription)
                 self.altBackend = nil
                 audioTarget.setAlt(nil)
+                statusLineOverride = "新引擎暂不可用，已自动改用本机识别"
             }
         }
 
@@ -365,10 +368,12 @@ final class SpeechManager: ObservableObject {
             throw NewBackendError.assetsNotInstalled
         }
 
-        // 用麦克风实际格式作为参考，避免格式不匹配导致喂进去的音频被静默丢弃。
-        let natural = Self.currentInputFormat()
+        // ⚠️ 闪退修复：绝不能在这里 `AVAudioEngine()` 新建第二个引擎。
+        // 画中画已激活、麦克风引擎正在运行时再建一个引擎读格式，会抢占/重置
+        // 共享的 AVAudioSession，直接在倒计时结束那一刻被系统杀掉。
+        // 让系统在不带参考格式的情况下自己选最兼容的格式即可。
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(
-            compatibleWith: [transcriber], considering: natural
+            compatibleWith: [transcriber], considering: nil
         ) else { throw NewBackendError.noCompatibleFormat }
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
@@ -395,13 +400,6 @@ final class SpeechManager: ObservableObject {
         backend.onFailure = onFailure
         backend.startCollecting()
         return backend
-    }
-
-    /// 麦克风输入节点的实际格式（新引擎选兼容格式时用），拿不到就返回 nil。
-    nonisolated private static func currentInputFormat() -> AVAudioFormat? {
-        let input = AVAudioEngine().inputNode
-        let f = input.outputFormat(forBus: 0)
-        return f.sampleRate > 0 && f.channelCount > 0 ? f : nil
     }
 
     private func restartEngine() async {

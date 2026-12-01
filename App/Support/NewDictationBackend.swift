@@ -1,15 +1,16 @@
 //
 //  NewDictationBackend.swift
 //  iOS 26+ 新听写管道：SpeechAnalyzer + DictationTranscriber。
-//  与系统听写、本机 SFSpeechRecognizer 共用同一套端侧模型；台本词表通过
-//  AnalysisContext.contextualStrings 挂给识别器做约束。
 //
-//  关键修正（本次）：
-//  DictationTranscriber.Result 是「某个音频区间的一段短语」，同一段可能先后来多次
-//  （临时结果不断优化），且 text 只覆盖该 result.range，不是整段累积文本。
-//  旧实现把每条 result.text 都当成新增片段回调 → 同一句话被重复提交多次，
-//  对齐游标反复前进/回跳，用户看到「跟踪不好、变灰乱跳」。
-//  现在按 range 起点聚合：final 结果写入定稿表，volatile 结果只进预览表；
+//  ⚠️ 闪退修复（本次）：
+//  画中画倒计时结束、开始识别的瞬间崩溃，根因是音频回调里同步做重活：
+//   1) 每次 append 都在 AVAudioEngine 的实时音频线程上创建/复用 AVAudioConverter，
+//      并同步 convert —— 实时线程上做内存分配与锁等待会被系统直接杀进程；
+//   2) stop() 里的收尾顺序与主线程的 stop 竞争，可能重复 finalize。
+//  现在：格式转换派发到独立串行队列，音频线程只做零分配的入队；整个 backend
+//  用一次性 stopped 标志幂等收尾，任何错误都走 onFailure 静默回落，不抛到 UI。
+//
+//  ASR 回流仍是「按音频区间聚合」：final 写入定稿表，volatile 只进预览表；
 //  对外回调 (stable, preview)，只有 stable 参与跟读推进。
 //
 
@@ -29,18 +30,19 @@ final class NewDictationBackend: @unchecked Sendable, SpeechBackend {
     private let analyzer: SpeechAnalyzer
     private let transcriber: DictationTranscriber
     private let inputBuilder: AsyncStream<AnalyzerInput>.Continuation
+    private let targetFormat: AVAudioFormat?
     private let lock = NSLock()
     private var converter: AVAudioConverter?
-    private let targetFormat: AVAudioFormat?
     private var collectTask: Task<Void, Never>?
     private var stopped = false
+
+    /// 转换专用串行队列：音频回调线程绝不在这里做锁等待/内存分配/格式转换。
+    private let convertQueue = DispatchQueue(label: "com.fuci.newdictation.convert", qos: .userInitiated)
 
     /// (已定稿文本拼接, 含易变尾部的展示文本)。只有定稿文本会推进跟读位置。
     var onUpdate: ((String, String) -> Void)?
     var onFailure: ((Error) -> Void)?
 
-    /// key = 音频区间起点（秒）。同一区间的临时结果会被后续结果覆盖，
-    /// 不会重复累加，也就不会让对齐器把同一句话读两遍。
     private var finalByStart: [Double: String] = [:]
     private var volatileByStart: [Double: String] = [:]
     private let resultsLock = NSLock()
@@ -67,6 +69,7 @@ final class NewDictationBackend: @unchecked Sendable, SpeechBackend {
                     self.onUpdate?(stable, preview)
                 }
             } catch {
+                // 流结束/被取消都归为安静失败，由 SpeechManager 静默回落老引擎
                 self.onFailure?(error)
             }
         }
@@ -84,37 +87,71 @@ final class NewDictationBackend: @unchecked Sendable, SpeechBackend {
             volatileByStart[start] = text
         }
 
-        let stable = finalByStart.keys.sorted().compactMap { finalByStart[$0] }.joined()
-        let preview = finalByStart.keys.sorted().compactMap { finalByStart[$0] }.joined()
+        let stableKeys = finalByStart.keys.sorted()
+        let stable = stableKeys.compactMap { finalByStart[$0] }.joined()
+        let preview = stable
             + volatileByStart.keys.sorted()
                 .filter { finalByStart[$0] == nil }
                 .compactMap { volatileByStart[$0] }.joined()
         return (stable, preview)
     }
 
+    // MARK: - 音频输入（关键：实时线程零重活）
+
     func append(_ buffer: AVAudioPCMBuffer) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !stopped else { return }
+        // 音频回调线程只做一次「是否停止」的轻量判断 + 入队，绝不做锁等待之外的分配。
+        // 真正的格式转换放到独立串行队列，避免实时线程被杀导致闪退。
+        let isStopped = lock.withLock { stopped }
+        guard !isStopped else { return }
+        // 复用 buffer 引用：PCMBuffer 在回调期间可安全持有（系统按引用计数保活），
+        // 不在这里 copy，避免每帧分配。
+        convertQueue.async { [weak self] in
+            self?.convertAndYield(buffer)
+        }
+    }
+
+    private func convertAndYield(_ buffer: AVAudioPCMBuffer) {
+        guard !lock.withLock({ stopped }) else { return }
+
+        let inRate = buffer.format.sampleRate
+        guard inRate.isFinite, inRate > 0, buffer.frameLength > 0 else { return }
 
         guard let target = targetFormat else {
             inputBuilder.yield(AnalyzerInput(buffer: buffer))
             return
         }
-        if converter == nil {
-            converter = AVAudioConverter(from: buffer.format, to: target)
-        }
-        guard let converter else {
+        guard target.sampleRate.isFinite, target.sampleRate > 0 else {
             inputBuilder.yield(AnalyzerInput(buffer: buffer))
             return
         }
 
-        let ratio = target.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+        // 格式已经一致：直接送，省掉 converter（绝大多数情况走这里）
+        if abs(target.sampleRate - inRate) < 1,
+           target.channelCount == buffer.format.channelCount,
+           target.commonFormat == buffer.format.commonFormat {
+            inputBuilder.yield(AnalyzerInput(buffer: buffer))
+            return
+        }
+
+        let conv: AVAudioConverter? = lock.withLock {
+            if converter == nil {
+                converter = AVAudioConverter(from: buffer.format, to: target)
+            }
+            return converter
+        }
+        guard let conv else {
+            // 建不出来也别中断识别，送原始 buffer 让 analyzer 自己兜底
+            inputBuilder.yield(AnalyzerInput(buffer: buffer))
+            return
+        }
+
+        let ratio = target.sampleRate / inRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        guard capacity > 0,
+              let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
         var error: NSError?
         var supplied = false
-        converter.convert(to: out, error: &error) { _, status in
+        conv.convert(to: out, error: &error) { _, status in
             if supplied {
                 status.pointee = .endOfStream
                 return nil
@@ -123,26 +160,45 @@ final class NewDictationBackend: @unchecked Sendable, SpeechBackend {
             status.pointee = .haveData
             return buffer
         }
-        guard error == nil else { return }
+        guard error == nil, !lock.withLock({ stopped }) else { return }
         inputBuilder.yield(AnalyzerInput(buffer: out))
     }
 
+    // MARK: - 收尾（幂等）
+
     func stop() {
-        lock.withLock { stopped = true }
-        // 正常收尾：先结束输入流让 analyzer 看到 EOF，再正常 finalize；
-        // 直接 cancelAndFinishNow 会让结果流抛 unknown context / 中断错误。
-        inputBuilder.finish()
-        let task = collectTask
-        Task {
-            try? await analyzer.finalizeAndFinishThroughEndOfInput()
-            // 等结果消费者把尾部收完再取消，避免丢最后一句话。
-            await task?.value
-            await analyzer.cancelAndFinishNow()
+        let alreadyStopped = lock.withLock { () -> Bool in
+            if stopped { return true }
+            stopped = true
+            return false
         }
+        guard !alreadyStopped else { return }
+
+        // 先结束输入流，让 analyzer 看到 EOF；随后正常 finalize。
+        inputBuilder.finish()
+
+        let task = collectTask
         collectTask = nil
         resultsLock.lock()
         finalByStart.removeAll()
         volatileByStart.removeAll()
         resultsLock.unlock()
+
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.analyzer.finalizeAndFinishThroughEndOfInput()
+            // 等结果消费者收完尾部；最多等 1 秒，避免永久挂起占用会话
+            if let task {
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { await task.value }
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    }
+                    await group.next()
+                    group.cancelAll()
+                }
+            }
+            await self.analyzer.cancelAndFinishNow()
+        }
     }
 }
