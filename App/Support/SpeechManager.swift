@@ -42,6 +42,8 @@ final class SpeechManager: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var tracker: VoiceTracker?
     private var contextualWords: [String] = []
+    /// iOS26+ 新听写管道后端；为 nil 时走老 SFSpeechRecognizer 兜底。
+    private var altBackend: SpeechBackend?
     private var listeningSince: Date?
     private var configurationObserver: NSObjectProtocol?
     /// 每次 start/stop/换任务自增，作废迟到的旧回调。
@@ -90,14 +92,39 @@ final class SpeechManager: ObservableObject {
         }
         guard current == generation else { return }
 
-        // 跟随路线：沿用 CueCard 真机验证过的本机 SFSpeech 识别 + 文稿词表约束。
-        guard let recognizer = Self.recognizer(for: scriptText) else {
-            status = .unavailable("本机语音识别不可用")
-            lastError = "本机语音识别不可用"
-            return
+        // 优先 iOS26 新听写管道（DictationTranscriber，与系统听写同模型且支持台本词表）；
+        // 不可用或启动失败时回退老 SFSpeechRecognizer 本机识别。
+        var useNew = false
+        if #available(iOS 26.0, *) {
+            do {
+                let backend = try await Self.makeNewBackend(
+                    words: contextualWords,
+                    onResult: { [weak self] piece in
+                        Task { @MainActor in self?.heardText(piece) }
+                    },
+                    onFailure: { [weak self] error in
+                        Task { @MainActor in self?.handleNewBackendFailure(error) }
+                    }
+                )
+                self.altBackend = backend
+                audioTarget.setAlt(backend)
+                engineLabel = "新引擎 · Dictation 听写"
+                useNew = true
+            } catch {
+                self.altBackend = nil
+                audioTarget.setAlt(nil)
+            }
         }
-        self.recognizer = recognizer
-        engineLabel = "老引擎 · SFSpeech 本机识别"
+
+        if !useNew {
+            guard let recognizer = Self.recognizer(for: scriptText) else {
+                status = .unavailable("本机语音识别不可用")
+                lastError = "本机语音识别不可用"
+                return
+            }
+            self.recognizer = recognizer
+            engineLabel = "老引擎 · SFSpeech 本机识别"
+        }
 
         do {
             try await microphone.start(into: audioTarget)
@@ -122,7 +149,9 @@ final class SpeechManager: ObservableObject {
         listeningSince = Date()
         lastError = nil
 
-        beginRecognition()
+        if !useNew {
+            beginRecognition()
+        }
         await restartEngine()
     }
 
@@ -133,7 +162,10 @@ final class SpeechManager: ObservableObject {
         task = nil
         request?.endAudio()
         request = nil
+        altBackend?.stop()
+        altBackend = nil
         audioTarget.set(nil)
+        audioTarget.setAlt(nil)
         microphone.stop()
         if let configurationObserver {
             NotificationCenter.default.removeObserver(configurationObserver)
@@ -190,6 +222,77 @@ final class SpeechManager: ObservableObject {
             onProgress?(character)
         }
         self.tracker = tracker
+    }
+
+    /// 新管道回流的整段文本：切成词/字后交给同一套 VoiceTracker 对齐。
+    private func heardText(_ text: String) {
+        let tokens = Self.tokens(from: text)
+        guard !tokens.isEmpty else { return }
+        recognizedText = text
+        heard(tokens)
+    }
+
+    /// 新管道运行中出错：记录原因，不在这里擅自再起第二个识别引擎。
+    private func handleNewBackendFailure(_ error: Error) {
+        guard isListening else { return }
+        lastError = "新识别引擎中断：\(error.localizedDescription)"
+    }
+
+    /// 按空白与标点切段；中文等无空格语言逐字展开，英文/数字整段保留。
+    private static func tokens(from text: String) -> [String] {
+        var result: [String] = []
+        for seg in text.split(whereSeparator: { $0.isWhitespace || $0.isPunctuation }) {
+            let s = String(seg)
+            if s.contains(where: isCJK) {
+                for ch in s where ch.isLetter || ch.isNumber { result.append(String(ch)) }
+            } else {
+                result.append(s)
+            }
+        }
+        return result
+    }
+
+    private static func isCJK(_ ch: Character) -> Bool {
+        guard let u = ch.unicodeScalars.first else { return false }
+        return (u.value >= 0x4E00 && u.value <= 0x9FFF)
+            || (u.value >= 0x3400 && u.value <= 0x4DBF)
+            || (u.value >= 0xF900 && u.value <= 0xFAFF)
+    }
+
+    @available(iOS 26.0, *)
+    private static func makeNewBackend(
+        words: [String],
+        onResult: @escaping (String) -> Void,
+        onFailure: @escaping (Error) -> Void
+    ) async throws -> SpeechBackend {
+        guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale.current) else {
+            throw NewBackendError.unsupportedLocale
+        }
+        let transcriber = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+
+        let context = AnalysisContext()
+        context.contextualStrings = [.general: words]
+        do {
+            try await analyzer.setContext(context)
+        } catch {
+            // 词表约束挂不上不致命，继续用无词表模式。
+        }
+
+        let (stream, builder) = AsyncStream<AnalyzerInput>.makeStream()
+        try await analyzer.start(inputSequence: stream)
+        let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+
+        let backend = NewDictationBackend(
+            transcriber: transcriber,
+            analyzer: analyzer,
+            inputBuilder: builder,
+            targetFormat: targetFormat
+        )
+        backend.onResult = onResult
+        backend.onFailure = onFailure
+        backend.startCollecting()
+        return backend
     }
 
     private func restartEngine() async {
@@ -297,17 +400,26 @@ private final class Microphone: @unchecked Sendable {
     }
 }
 
-/// 主线程设置 request，音频线程读取。
+/// 主线程设置 request / 后端，音频线程读取。
 private final class AudioTarget: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var alt: SpeechBackend?
 
     func set(_ request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.withLock { self.request = request }
     }
 
+    func setAlt(_ backend: SpeechBackend?) {
+        lock.withLock { self.alt = backend }
+    }
+
     func append(_ buffer: AVAudioPCMBuffer) {
-        lock.withLock { request }?.append(buffer)
+        if let alt = lock.withLock({ self.alt }) {
+            alt.append(buffer)
+        } else {
+            lock.withLock { request }?.append(buffer)
+        }
     }
 }
 
@@ -416,4 +528,9 @@ struct VoiceTracker {
         return counts.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value < $1.value }
             .prefix(100).map(\.key)
     }
+}
+
+/// 新听写后端启动失败原因。
+private enum NewBackendError: Error {
+    case unsupportedLocale
 }
