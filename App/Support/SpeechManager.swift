@@ -130,7 +130,7 @@ final class SpeechManager: ObservableObject {
         // 表现为「说话没反应」，且界面没有任何提示。
         if #available(iOS 26.0, *), preferNewEngine {
             do {
-                let backend = try await self.makeNewBackend(
+                let backend = try await Self.makeNewBackend(
                     words: contextualWords,
                     onUpdate: { [weak self] stable, preview in
                         Task { @MainActor in self?.heardStable(stable, preview: preview) }
