@@ -4,6 +4,11 @@
 //  由 PiPManager 强引用，画中画小窗存活期间会话一直存在；
 //  不再依附全屏页面，避免页面 dismiss 后释放 viewModel 导致小窗渲染崩溃。
 //
+//  语音跟随的接线原则：
+//   - onProgress 回传的是「朗读字符流」下标，与逐字变灰索引同坐标系；
+//   - 手动跳行/拖进度条才同步一次对齐游标（seekEpoch），
+//     绝不在每次识别回调里同步（历史 bug：游标被反复拽回，跟踪永远不动）。
+//
 
 import Foundation
 import Combine
@@ -48,9 +53,17 @@ final class PromptSession: ObservableObject {
         speech.onProgress = { [weak self] character in
             self?.viewModel.goToCharacter(character)
         }
+        // 只在「启动」时读取一次，用来从当前阅读行接续
         speech.readingCharacter = { [weak self] in
             self?.viewModel.currentCharacter ?? 0
         }
+        // 手动拖进度 / 跳行 / 回到开头：一次性把对齐游标挪到新位置
+        viewModel.$seekEpoch
+            .sink { [weak self] _ in
+                guard let self, let speech = self.speech else { return }
+                speech.seek(to: self.viewModel.currentCharacter)
+            }
+            .store(in: &bag)
 
         viewModel.$playing
             .sink { [weak self] playing in

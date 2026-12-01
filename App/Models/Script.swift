@@ -80,3 +80,22 @@ extension Character {
         return !punctuation.contains(self)
     }
 }
+
+// MARK: - 提词渲染与语音对齐共用的坐标系
+
+extension Script {
+    /// 朗读行切分：提词视图、进度索引、语音对齐三方必须调用同一个函数，
+    /// 否则「原始文本位置」与「去空白后的朗读字符位置」会错位，
+    /// 表现为没读的字提前变灰、读到一半自动暂停、识别位置反复回跳。
+    static func spokenLines(in text: String) -> [String] {
+        let split = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return split.isEmpty ? [text] : split
+    }
+
+    /// 朗读字符流：与 PromptViewModel.flat 逐字变灰使用的索引严格一致。
+    static func spokenCharacters(in text: String) -> [Character] {
+        spokenLines(in: text).flatMap { $0.filter { $0.isSpokenChar } }
+    }
+}

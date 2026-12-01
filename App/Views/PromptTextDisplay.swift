@@ -83,8 +83,9 @@ struct PromptTextDisplay: View {
         for ch in line {
             var a = AttributedString(String(ch))
             if !ch.isSpokenChar {
-                // 标点 / 空白：不参与变灰计数，保持原色
-                a.foregroundColor = base
+                // 标点 / 空白：不参与变灰计数；落在已读区内时也一起变灰，
+                // 避免「说完的一句话里标点还亮着」的割裂感。
+                a.foregroundColor = seen < read ? gray : base
             } else if seen < read {
                 a.foregroundColor = gray
                 seen += 1

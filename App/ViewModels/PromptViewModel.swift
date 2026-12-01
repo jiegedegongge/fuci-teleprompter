@@ -2,6 +2,10 @@
 //  PromptViewModel.swift
 //  提词运行时：滚动、暂停、速度、行导航、跟读对齐
 //
+//  索引约定：currentCharIndex 是「朗读字符流」下标（去空白/标点后），
+//  与 Script.spokenCharacters(in:) 完全一致。语音跟读回传的也是这个下标，
+//  不再混用原始文稿 NSRange 位置（历史 bug：提前变灰 / 读到一半自动暂停）。
+//
 
 import Foundation
 import Combine
@@ -16,14 +20,16 @@ final class PromptViewModel: ObservableObject {
     @Published var speed: Double
     @Published var mode: PromptMode
     @Published var elapsed: TimeInterval = 0
+    /// 用户手动跳行 / 拖进度条 / 回到开头时自增；语音跟随订阅它来做一次性接续。
+    /// 注意：语音自动推进（goToCharacter）绝不触发，避免每次识别都重置对齐游标。
+    @Published private(set) var seekEpoch: Int = 0
 
     private var lineStart: [Int] = []
     private var flat: [Character] = []
-    private var match: Int = 0
-    /// 当前已读到的文稿字符偏移（去空白后的 flat 索引），供逐字变灰使用。
-    private(set) var currentCharIndex: Int = 0
     private var timer: Timer?
     private var lastTick: Date?
+    /// 当前已读到的朗读字符下标（去空白后的 flat 索引），供逐字变灰使用。
+    private(set) var currentCharIndex: Int = 0
 
     var totalLines: Int { lines.count }
     var currentLineText: String {
@@ -38,10 +44,8 @@ final class PromptViewModel: ObservableObject {
 
     init(script: Script, settings: AppSettings) {
         let raw = script.plainContent
-        let split = raw.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        self.lines = split.isEmpty ? [raw] : split
+        // 与语音对齐共用同一套行切分，保证坐标系一致
+        self.lines = Script.spokenLines(in: raw)
         self.speed = settings.speed
         self.mode = settings.mode
         buildIndex()
@@ -76,6 +80,7 @@ final class PromptViewModel: ObservableObject {
         currentCharIndex = 0
         progress = 0
         elapsed = 0
+        seekEpoch += 1
         pause()
     }
 
@@ -86,6 +91,7 @@ final class PromptViewModel: ObservableObject {
     // MARK: - 行导航
     func goLine(_ index: Int) {
         currentLine = min(max(index, 0), totalLines - 1)
+        seekEpoch += 1
         updateProgressFromLine()
     }
 
@@ -111,15 +117,16 @@ final class PromptViewModel: ObservableObject {
             if char >= start { line = i }
         }
         currentLine = line
+        seekEpoch += 1
     }
 
-    /// 语音跟随：按文稿字符偏移定位到对应行（对齐 CueCard characterPosition）
+    /// 语音跟随：按「朗读字符流」下标定位到对应行。
     func goToCharacter(_ offset: Double) {
         guard !flat.isEmpty else { return }
         applyCharPosition(min(max(Int(offset), 0), flat.count))
     }
 
-    /// 当前朗读位置的字符偏移（供语音跟随从手动拖动处接续）
+    /// 当前朗读位置的朗读字符下标（供语音跟随从手动拖动处接续）
     var currentCharacter: Double {
         Double(currentCharIndex)
     }
@@ -174,22 +181,5 @@ final class PromptViewModel: ObservableObject {
         }
         currentLine = line
         if clamped >= flat.count { pause() }
-    }
-
-    // MARK: - 跟读对齐
-    func followUpdate(recognized: String) {
-        guard mode == .follow, playing else { return }
-        let target = Script.stripMarkdown(recognized).filter { $0.isSpokenChar }
-        guard !target.isEmpty else { return }
-        let chars = Array(target)
-        match = 0
-        for i in 0..<min(chars.count, flat.count) {
-            if chars[i] == flat[i] {
-                match = i + 1
-            } else {
-                break
-            }
-        }
-        applyCharPosition(match)
     }
 }
