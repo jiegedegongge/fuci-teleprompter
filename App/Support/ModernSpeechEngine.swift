@@ -106,7 +106,7 @@ final class ModernSpeechEngine: SpeechBackend {
         guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
 
         var conversionError: NSError?
-        converter.convert(to: out, error: &conversionError) { status in
+        converter.convert(to: out, error: &conversionError) { _, status in
             status.pointee = .haveData
             return buffer
         }
